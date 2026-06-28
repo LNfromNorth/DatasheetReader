@@ -96,6 +96,7 @@ def write_report(work_dir: Path, checks: list[CheckResult]) -> None:
     for name in [
         "part.json",
         "pins.csv",
+        "deepseek-extraction.json",
         "pins.kipart.csv",
         "symbol.kicad_sym",
         "footprint_candidates.json",
@@ -106,4 +107,3 @@ def write_report(work_dir: Path, checks: list[CheckResult]) -> None:
     if evidence_dir.exists():
         lines.append("- evidence/")
     (work_dir / "review-report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-

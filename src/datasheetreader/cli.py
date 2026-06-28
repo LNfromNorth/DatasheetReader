@@ -5,6 +5,7 @@ import argparse
 import json
 
 from .bundle import copy_bundle
+from .deepseek import DeepSeekConfig, extract_with_deepseek
 from .extraction import extract
 from .footprint import match_footprints
 from .models import PartIR, DatasheetPart, save_ir
@@ -24,9 +25,16 @@ def main(argv: list[str] | None = None) -> None:
     ingest.add_argument("pdf")
     ingest.add_argument("--out", required=True)
     ingest.add_argument("--part")
+    ingest.add_argument("--top-pages", type=int, default=12)
 
     extract_cmd = sub.add_parser("extract")
     extract_cmd.add_argument("work_dir")
+    extract_cmd.add_argument("--use-deepseek", action="store_true")
+    extract_cmd.add_argument("--deepseek-api-key")
+    extract_cmd.add_argument("--deepseek-model")
+    extract_cmd.add_argument("--deepseek-base-url")
+    extract_cmd.add_argument("--llm-pages", type=int, default=12)
+    extract_cmd.add_argument("--llm-chars", type=int, default=45000)
 
     gen = sub.add_parser("generate-symbol")
     gen.add_argument("work_dir")
@@ -52,6 +60,13 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("--kicad-lib")
     run.add_argument("--footprint", default="")
     run.add_argument("--no-kipart", action="store_true")
+    run.add_argument("--use-deepseek", action="store_true")
+    run.add_argument("--deepseek-api-key")
+    run.add_argument("--deepseek-model")
+    run.add_argument("--deepseek-base-url")
+    run.add_argument("--llm-pages", type=int, default=12)
+    run.add_argument("--llm-chars", type=int, default=45000)
+    run.add_argument("--top-pages", type=int, default=12)
 
     args = parser.parse_args(argv)
     if args.command == "init-config":
@@ -59,7 +74,10 @@ def main(argv: list[str] | None = None) -> None:
             json.dumps(
                 {
                     "kicad_footprint_libraries": [],
-                    "enable_llm": False,
+                    "enable_llm": True,
+                    "llm_provider": "deepseek",
+                    "deepseek_base_url": "https://api.deepseek.com",
+                    "deepseek_model": "deepseek-chat",
                     "enable_ocr": False,
                     "symbol_backend": "kipart",
                 },
@@ -69,10 +87,23 @@ def main(argv: list[str] | None = None) -> None:
             encoding="utf-8",
         )
     elif args.command == "ingest":
-        ingest_pdf(Path(args.pdf), Path(args.out), part_name=args.part)
+        ingest_pdf(Path(args.pdf), Path(args.out), part_name=args.part, top_pages=args.top_pages)
     elif args.command == "extract":
         _ensure_part_json(Path(args.work_dir))
-        extract(Path(args.work_dir))
+        if args.use_deepseek:
+            config = DeepSeekConfig.from_env(
+                api_key=args.deepseek_api_key,
+                model=args.deepseek_model,
+                base_url=args.deepseek_base_url,
+            )
+            extract_with_deepseek(
+                Path(args.work_dir),
+                config,
+                max_pages=args.llm_pages,
+                max_chars=args.llm_chars,
+            )
+        else:
+            extract(Path(args.work_dir))
     elif args.command == "generate-symbol":
         warnings = generate_symbol(Path(args.work_dir), footprint=args.footprint, run_kipart=not args.no_kipart)
         for warning in warnings:
@@ -85,8 +116,21 @@ def main(argv: list[str] | None = None) -> None:
         copy_bundle(Path(args.work_dir), Path(args.out))
     elif args.command == "run":
         work_dir = Path(args.out)
-        ingest_pdf(Path(args.pdf), work_dir, part_name=args.part)
-        extract(work_dir)
+        ingest_pdf(Path(args.pdf), work_dir, part_name=args.part, top_pages=args.top_pages)
+        if args.use_deepseek:
+            config = DeepSeekConfig.from_env(
+                api_key=args.deepseek_api_key,
+                model=args.deepseek_model,
+                base_url=args.deepseek_base_url,
+            )
+            extract_with_deepseek(
+                work_dir,
+                config,
+                max_pages=args.llm_pages,
+                max_chars=args.llm_chars,
+            )
+        else:
+            extract(work_dir)
         warnings = generate_symbol(work_dir, footprint=args.footprint, run_kipart=not args.no_kipart)
         for warning in warnings:
             print(f"WARN {warning}")
@@ -100,4 +144,3 @@ def _ensure_part_json(work_dir: Path) -> None:
     if not path.exists():
         work_dir.mkdir(parents=True, exist_ok=True)
         save_ir(PartIR(part=DatasheetPart(mpn=work_dir.name)), path)
-

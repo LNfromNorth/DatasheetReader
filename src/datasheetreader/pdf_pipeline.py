@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
@@ -51,6 +51,7 @@ class PageIndex:
     score: float
     image: str | None = None
     pdf: str | None = None
+    tables: list[str] = field(default_factory=list)
 
 
 def _fitz_module():
@@ -103,7 +104,9 @@ def ingest_pdf(pdf_path: Path, out_dir: Path, part_name: str | None = None, top_
     doc = fitz.open(pdf_path)
     for idx, page in enumerate(doc, start=1):
         text = page.get_text("text") or ""
-        roles, score = classify_page(text)
+        tables = _extract_table_texts(page)
+        classifier_text = text + "\n" + "\n".join(tables)
+        roles, score = classify_page(classifier_text)
         image_name = None
         pdf_name = None
         if roles:
@@ -115,7 +118,7 @@ def ingest_pdf(pdf_path: Path, out_dir: Path, part_name: str | None = None, top_
             one_page.insert_pdf(doc, from_page=idx - 1, to_page=idx - 1)
             one_page.save(out_dir / pdf_name)
             one_page.close()
-        page_indexes.append(PageIndex(idx, text, roles, score, image_name, pdf_name))
+        page_indexes.append(PageIndex(idx, text, roles, score, image_name, pdf_name, tables))
     doc.close()
 
     page_indexes.sort(key=lambda item: item.score, reverse=True)
@@ -125,7 +128,7 @@ def ingest_pdf(pdf_path: Path, out_dir: Path, part_name: str | None = None, top_
             page=item.page,
             roles=item.roles,
             score=item.score,
-            text_excerpt=" ".join(item.text.split())[:500],
+            text_excerpt=" ".join((item.text + "\n" + "\n".join(item.tables)).split())[:500],
             image=item.image,
             pdf=item.pdf,
         )
@@ -141,3 +144,24 @@ def ingest_pdf(pdf_path: Path, out_dir: Path, part_name: str | None = None, top_
     )
     save_ir(ir, out_dir / "part.json")
     return ir
+
+
+def _extract_table_texts(page) -> list[str]:
+    try:
+        finder = page.find_tables()
+    except Exception:
+        return []
+    tables: list[str] = []
+    for table in getattr(finder, "tables", []) or []:
+        try:
+            rows = table.extract()
+        except Exception:
+            continue
+        normalized_rows = []
+        for row in rows or []:
+            cells = [str(cell or "").replace("\n", " ").strip() for cell in row]
+            if any(cells):
+                normalized_rows.append(" | ".join(cells))
+        if normalized_rows:
+            tables.append("\n".join(normalized_rows))
+    return tables

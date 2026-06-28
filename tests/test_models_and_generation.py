@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 import json
 import unittest
 
+from datasheetreader.deepseek import normalize_electrical_type, parse_json_content
 from datasheetreader.extraction import extract_pin_rows
 from datasheetreader.footprint import match_footprints
 from datasheetreader.models import DatasheetPart, PartIR, Pin, PackageCandidate, save_ir
@@ -81,6 +82,16 @@ class FootprintTests(unittest.TestCase):
             self.assertTrue(json.loads((work / "footprint_candidates.json").read_text(encoding="utf-8")))
 
 
+class DeepSeekParsingTests(unittest.TestCase):
+    def test_parse_json_content_accepts_markdown_fenced_json(self) -> None:
+        parsed = parse_json_content('```json\n{"pins": [{"number": "1", "name": "VDD"}]}\n```')
+        self.assertEqual(parsed["pins"][0]["name"], "VDD")
+
+    def test_normalize_electrical_type_aliases(self) -> None:
+        self.assertEqual(normalize_electrical_type("I/O"), "bidirectional")
+        self.assertEqual(normalize_electrical_type("Power Input"), "power_in")
+        self.assertEqual(normalize_electrical_type("NC"), "no_connect")
+
+
 if __name__ == "__main__":
     unittest.main()
-
