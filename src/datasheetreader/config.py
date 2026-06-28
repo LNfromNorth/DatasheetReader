@@ -20,6 +20,7 @@ class LLMProviderConfig:
     api_key: str = ""
     model: str = ""
     temperature: float = 0.0
+    max_tokens: int = 65536
     timeout: int = 120
     max_retries: int = 2
 
@@ -73,6 +74,7 @@ class EvidenceConfig:
 class AppConfig:
     llm_provider: str = "deepseek"
     llm_providers: dict[str, LLMProviderConfig] = field(default_factory=dict)
+    backend: str = "kicad"
     kicad_footprint_libraries: list[str] = field(default_factory=list)
     symbol_backend: str = "kipart"
     symbol_layout: SymbolLayoutConfig = field(default_factory=SymbolLayoutConfig)
@@ -89,6 +91,7 @@ class AppConfig:
 
 def default_config() -> AppConfig:
     return AppConfig(
+        backend="kicad",
         llm_provider="deepseek",
         llm_providers={
             "deepseek": LLMProviderConfig(
@@ -130,6 +133,7 @@ def app_config_from_dict(data: dict[str, Any]) -> AppConfig:
     layout_data = data.get("symbol_layout") or {}
     evidence_data = data.get("evidence") or {}
     return AppConfig(
+        backend=data.get("backend", "kicad"),
         llm_provider=data.get("llm_provider", data.get("provider", "deepseek")),
         llm_providers=providers,
         kicad_footprint_libraries=list(data.get("kicad_footprint_libraries") or []),
@@ -141,6 +145,7 @@ def app_config_from_dict(data: dict[str, Any]) -> AppConfig:
 
 def app_config_to_dict(config: AppConfig) -> dict[str, Any]:
     return {
+        "backend": config.backend,
         "llm_provider": config.llm_provider,
         "llm_providers": {
             name: {
@@ -150,6 +155,7 @@ def app_config_to_dict(config: AppConfig) -> dict[str, Any]:
                 "api_key": provider.api_key,
                 "model": provider.model,
                 "temperature": provider.temperature,
+                "max_tokens": provider.max_tokens,
                 "timeout": provider.timeout,
                 "max_retries": provider.max_retries,
             }

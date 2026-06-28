@@ -12,6 +12,7 @@ from .models import CheckResult, DatasheetPart, EvidencePage, PartIR, save_ir
 
 
 PIN_KEYWORDS = {
+    # English
     "pin",
     "pinout",
     "pin configuration",
@@ -21,8 +22,15 @@ PIN_KEYWORDS = {
     "signal",
     "function",
     "description",
+    # Chinese (引脚/管脚/信号/功能)
+    "引脚", "管脚", "信号", "功能",
+    "引脚定义", "引脚分配", "引脚说明", "引脚描述",
+    "管脚定义", "管脚分配",
+    "引脚排列", "引脚配置",
+    "端子", "焊球",
 }
 PACKAGE_KEYWORDS = {
+    # English
     "package",
     "mechanical",
     "dimension",
@@ -34,14 +42,85 @@ PACKAGE_KEYWORDS = {
     "exposed pad",
     "courtyard",
     "pitch",
+    # Chinese (封装/尺寸/机械/焊盘)
+    "封装", "尺寸", "外形", "机械",
+    "焊盘", "焊接", "散热", "间距",
+    "推荐封装", "推荐焊盘", "封装尺寸",
+    "外形尺寸", "封装外形",
+    "暴露焊盘", "热焊盘",
 }
 ORDERING_KEYWORDS = {
+    # English
     "ordering information",
     "package code",
     "part number",
     "device summary",
     "available in",
+    # Chinese (订购/订货/型号/选型)
+    "订购", "订货", "型号", "选型",
+    "订购信息", "订货信息",
+    "封装代码", "产品型号",
+    "器件概览", "可选封装",
 }
+
+
+def _looks_like_chinese_datasheet(text: str) -> bool:
+    """Quick check: does the page contain significant Chinese content?"""
+    cn_chars = sum(1 for c in text if '\u4e00' <= c <= '\u9fff')
+    return cn_chars > 20
+
+
+def _looks_like_table_of_contents_cn(text: str) -> bool:
+    """Detect Chinese table of contents (目录)."""
+    if "目录" not in text and "目 录" not in text:
+        return False
+    section_lines = re.findall(r"^\s*\d+(?:\.\d+)*\s+.+?\s+\d+\s*$", text, re.M)
+    dotted_lines = re.findall(r"\.{4,}\s*\d+\s*$", text, re.M)
+    return len(section_lines) + len(dotted_lines) >= 3
+
+
+def _looks_like_pin_assignment_text_cn(text: str) -> bool:
+    """Detect Chinese pin assignment table (引脚定义/引脚分配)."""
+    # Chinese pin table headers
+    headers = re.findall(
+        r"引脚(?:序号|编号|号|名称|定义|说明|描述|功能|类型)|"
+        r"管脚(?:序号|编号|号|名称|定义|说明|描述|功能|类型)|"
+        r"信号(?:名称|说明|描述|功能)",
+        text
+    )
+    if len(headers) < 2:
+        return False
+    # Must also have pin numbers (digits)
+    pin_numbers = len(re.findall(r"\b\d{1,3}\b", text))
+    return pin_numbers >= 5
+
+
+def _looks_like_pin_description_text_cn(text: str) -> bool:
+    """Detect Chinese pin description table (引脚功能描述)."""
+    has_pin_header = bool(re.search(r"引脚|管脚|信号", text))
+    has_desc_header = bool(re.search(r"功能|描述|说明|定义|特性|用途", text))
+    if not (has_pin_header and has_desc_header):
+        return False
+    # Count pin-like rows (digit + Chinese name)
+    pin_rows = len(re.findall(r"\b\d{1,3}\b", text))
+    table_bars = text.count("|")
+    return pin_rows >= 4 and table_bars >= 6
+
+
+def _has_cn_pinout_or_package(text: str) -> bool:
+    """Detect if page contains Chinese pinout diagram or package reference."""
+    patterns = [
+        r"引脚(?:排列|分布|示意|顶视|底视)",
+        r"封装(?:尺寸|外形|示意|图|信息|说明)",
+        r"(?:lqfp|tqfp|qfp|qfn|bga|sop|soic)[- ]?\d+",
+        r"外形尺寸",
+        r"机械(?:尺寸|图纸|图)",
+    ]
+    text_lower = text.lower()
+    for pat in patterns:
+        if re.search(pat, text_lower, re.I) or re.search(pat, text):
+            return True
+    return False
 
 
 @dataclass
@@ -85,20 +164,32 @@ def classify_page(text: str) -> tuple[list[str], float]:
         return ["table_of_contents"], 0.8
     if _looks_like_pin_assignment_text(text):
         role_scores["pin_assignment"] = 0.9
+    elif _looks_like_pin_assignment_text_cn(text):
+        role_scores["pin_assignment"] = 0.85
     elif re.search(r"\bpin no\.\b", lower) and re.search(r"\btype\b", lower):
         role_scores["pin_assignment"] = 0.45
-    if re.search(r"\bpin descriptions?\b|pin name\s*\|?\s*pin no\.?\s*\|?\s*type\s*\|?\s*description", lower):
+    if _looks_like_pin_description_text(text):
         role_scores["pin_description"] = 0.75
-    elif _looks_like_pin_description_text(text):
+    elif _looks_like_pin_description_text_cn(text):
+        role_scores["pin_description"] = 0.70
+    elif re.search(r"\bpin descriptions?\b|pin name\s*\|?\s*pin no\.?\s*\|?\s*type\s*\|?\s*description", lower):
         role_scores["pin_description"] = 0.65
-    if re.search(r"\bfigure\b.{0,80}\bpin assignments?\b|lqfp[- ]?\d+|package size", lower, re.S):
+    # Pinout diagram / package reference
+    if _has_cn_pinout_or_package(text):
+        role_scores["pinout_diagram"] = max(role_scores["pinout_diagram"], 0.60)
+        role_scores["package_reference"] = max(role_scores["package_reference"], 0.55)
+    elif re.search(r"\bfigure\b.{0,80}\bpin assignments?\b|lqfp[- ]?\d+|package size", lower, re.S):
         role_scores["pinout_diagram"] = 0.65
         role_scores["package_reference"] = max(role_scores["package_reference"], 0.55)
+    # Mechanical drawing
     package_score = _score(text, PACKAGE_KEYWORDS)
     if package_score >= 0.25:
         role_scores["mechanical_drawing"] = package_score
+    # Land pattern
     if re.search(r"\bland pattern\b|recommended footprint|recommended land|solder paste", lower):
         role_scores["land_pattern"] = 0.85
+    elif re.search(r"推荐焊盘|推荐封装|焊盘图形|焊接建议", text):
+        role_scores["land_pattern"] = 0.80
     roles = [role for role, score in role_scores.items() if score >= 0.25]
     if "pin_assignment" in roles and "pin_table" not in roles:
         roles.append("pin_table")
@@ -109,7 +200,9 @@ def classify_page(text: str) -> tuple[list[str], float]:
 def _looks_like_table_of_contents(text: str) -> bool:
     lower = text.lower()
     if "contents" not in lower and "table of contents" not in lower:
-        return False
+        # Also check for Chinese TOC (目录)
+        if not _looks_like_table_of_contents_cn(text):
+            return False
     section_lines = re.findall(r"^\s*\d+(?:\.\d+)*\s+.+?\s+\d+\s*$", text, re.M)
     dotted_lines = re.findall(r"\.{4,}\s*\d+\s*$", text, re.M)
     return len(section_lines) + len(dotted_lines) >= 4
@@ -118,10 +211,16 @@ def _looks_like_table_of_contents(text: str) -> bool:
 def _looks_like_pin_assignment_text(text: str) -> bool:
     if "description" in text.lower() and "pin assignments table" not in text.lower():
         return False
-    if not re.search(r"name\s*\|?\s*pin no\.?\s*\|?\s*type", text, re.I):
-        return False
-    rows = re.findall(r"\b[A-Z0-9_/\-]+\s*\|\s*\d+\s*\|\s*[A-Z/ ]+\b", text)
-    return len(rows) >= 3
+    # Try English pattern
+    if re.search(r"name\s*\|?\s*pin no\.?\s*\|?\s*type", text, re.I):
+        rows = re.findall(r"\b[A-Z0-9_/\-]+\s*\|\s*\d+\s*\|\s*[A-Z/ ]+\b", text)
+        if len(rows) >= 3:
+            return True
+    # Try Chinese pattern (引脚序号 | 引脚名称 | 引脚类型)
+    if re.search(r"引脚(?:序号|编号|号).*引脚(?:名称|定义|说明)", text):
+        rows = re.findall(r"\b\d{1,3}\b", text)
+        return len(rows) >= 5
+    return False
 
 
 def _looks_like_pin_description_text(text: str) -> bool:
@@ -219,6 +318,100 @@ def ingest_pdf(
     )
     save_ir(ir, out_dir / "part.json")
     return ir
+
+
+def export_filtered_evidence(
+    pdf_path: Path,
+    out_dir: Path,
+    selected_pages: list[int],
+    review_roles: list[str] | None = None,
+) -> list[EvidencePage]:
+    """Re-export evidence images/PDFs for only the LLM-selected pages.
+
+    Called after filter_review_pages_with_llm() has narrowed down the pages.
+    Clears old evidence and re-exports only the selected pages.
+    """
+    review_role_set = set(
+        review_roles or [
+            "pin_assignment", "pin_description", "pinout_diagram",
+            "package_reference", "mechanical_drawing", "land_pattern",
+        ]
+    )
+    evidence_dir = out_dir / "evidence"
+    # Remove old evidence files from keyword-based pass (keep only filtered)
+    if evidence_dir.exists():
+        import shutil as _shutil
+        for old_file in evidence_dir.iterdir():
+            if old_file.is_file():
+                old_file.unlink()
+            elif old_file.is_dir() and old_file.name != "by-role":
+                _shutil.rmtree(old_file)
+        by_role = evidence_dir / "by-role"
+        if by_role.exists():
+            _shutil.rmtree(by_role)
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+
+    # Load page index to get text/roles for each page
+    index_path = out_dir / "page-index.jsonl"
+    page_by_num: dict[int, dict] = {}
+    if index_path.exists():
+        for line in index_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            page = item.get("page")
+            if page is not None:
+                page_by_num[int(page)] = item
+
+    evidence_pages: list[EvidencePage] = []
+    fitz = _fitz_module()
+    if fitz is None:
+        return evidence_pages
+
+    doc = fitz.open(pdf_path)
+    selected_set = set(selected_pages)
+    for idx, page in enumerate(doc, start=1):
+        if idx not in selected_set:
+            continue
+        indexed = page_by_num.get(idx, {})
+        roles = [r for r in indexed.get("roles", []) if r in review_role_set]
+        if not roles:
+            # Use a default role if none matched
+            default_roles = [r for r in ["pin_assignment", "pin_description", "mechanical_drawing"]
+                           if r in review_role_set]
+            if not default_roles:
+                continue
+            roles = default_roles[:1]
+
+        image_name = f"evidence/page-{idx:03d}.png"
+        pdf_name = f"evidence/page-{idx:03d}.pdf"
+
+        # Re-export image
+        pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+        (out_dir / image_name).parent.mkdir(parents=True, exist_ok=True)
+        pix.save(out_dir / image_name)
+
+        # Re-export single-page PDF
+        one_page = fitz.open()
+        one_page.insert_pdf(doc, from_page=idx - 1, to_page=idx - 1)
+        (out_dir / pdf_name).parent.mkdir(parents=True, exist_ok=True)
+        one_page.save(out_dir / pdf_name)
+        one_page.close()
+
+        _copy_role_evidence(out_dir, out_dir / image_name, out_dir / pdf_name, roles)
+
+        text_excerpt = " ".join((indexed.get("text", "")).split())[:500]
+        evidence_pages.append(EvidencePage(
+            page=idx,
+            roles=roles,
+            score=indexed.get("score", 0.7) or 0.7,
+            text_excerpt=text_excerpt,
+            image=image_name,
+            pdf=pdf_name,
+        ))
+
+    doc.close()
+    return evidence_pages
 
 
 def _copy_role_evidence(out_dir: Path, image_path: Path, pdf_path: Path, roles: list[str]) -> None:

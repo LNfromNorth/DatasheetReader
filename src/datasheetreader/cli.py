@@ -4,17 +4,15 @@ from pathlib import Path
 import argparse
 import sys
 
+from .backend.kicad import KiCadBackend
 from .bundle import copy_bundle
 from .config import DEFAULT_CONFIG_FILE, load_config, save_config, default_config
-from .deepseek import extract_with_llm
+from .deepseek import extract_with_llm, filter_review_pages_with_llm
 from .extraction import extract
-from .footprint import match_footprints
 from .llm import LLMError
-from .models import PartIR, DatasheetPart, save_ir
-from .pdf_pipeline import ingest_pdf
+from .models import PartIR, DatasheetPart, save_ir, load_ir
+from .pdf_pipeline import ingest_pdf, export_filtered_evidence
 from .pipeline_log import PipelineLogger
-from .review import run_review
-from .symbol import generate_symbol
 from .symbol_decision import decide_symbol_layout
 
 
@@ -84,6 +82,7 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("--llm-pages", type=int)
     run.add_argument("--llm-chars", type=int, default=45000)
     run.add_argument("--top-pages", type=int)
+    run.add_argument("--verbose", action="store_true", help="Print detailed phase progress to stderr.")
 
     args = parser.parse_args(argv)
     if args.command == "init-config":
@@ -98,6 +97,7 @@ def main(argv: list[str] | None = None) -> None:
             extract(Path(args.work_dir))
     elif args.command == "generate-symbol":
         config = load_config(Path(args.config))
+        backend = _get_backend(config.backend)
         layout = config.symbol_layout
         if args.pin_spacing is not None:
             layout.pin_spacing_mm = args.pin_spacing
@@ -107,24 +107,44 @@ def main(argv: list[str] | None = None) -> None:
             layout.pin_name_mode = args.pin_name_mode
         if args.no_split_units:
             layout.split_units = False
-        warnings = generate_symbol(
-            Path(args.work_dir),
-            footprint=args.footprint,
-            run_kipart=not args.no_kipart,
-            layout=layout,
-        )
+        ir = load_ir(Path(args.work_dir) / "part.json")
+        warnings = backend.generate_symbol(ir, Path(args.work_dir), layout, footprint=args.footprint)
         for warning in warnings:
             print(f"WARN {warning}")
     elif args.command == "match-footprint":
-        match_footprints(Path(args.work_dir), Path(args.kicad_lib), limit=args.limit)
+        config = load_config(Path(args.config))
+        backend = _get_backend(config.backend)
+        ir = load_ir(Path(args.work_dir) / "part.json")
+        backend.match_footprints(ir, Path(args.work_dir), [args.kicad_lib])
     elif args.command == "review":
-        run_review(Path(args.work_dir))
+        config = load_config(Path(args.config))
+        backend = _get_backend(config.backend)
+        ir = load_ir(Path(args.work_dir) / "part.json")
+        backend.run_review(ir, Path(args.work_dir))
     elif args.command == "bundle":
         copy_bundle(Path(args.work_dir), Path(args.out))
     elif args.command == "run":
+        verbose = getattr(args, "verbose", False)
         config = load_config(Path(args.config))
         work_dir = Path(args.out) if args.out else _default_output_dir(Path(args.pdf), args.part)
         logger = PipelineLogger(work_dir)
+
+        # Phase logging helper
+        def _phase(step: int, total: int, label: str) -> None:
+            print(f"[{step}/{total}] {label}...", file=sys.stderr, flush=True)
+
+        total_steps = 6
+        current = 0
+
+        if verbose:
+            part_label = args.part or Path(args.pdf).stem
+            provider_name = config.llm_provider
+            model_name = config.get_provider().model
+            print(f"DatasheetReader pipeline for '{part_label}'", file=sys.stderr)
+            print(f"  Config: {args.config}", file=sys.stderr)
+            print(f"  LLM provider: {provider_name} / {model_name}", file=sys.stderr)
+            print(f"  Output: {work_dir}", file=sys.stderr)
+
         logger.log(
             "start",
             "local",
@@ -138,6 +158,15 @@ def main(argv: list[str] | None = None) -> None:
                 "evidence": config.evidence.__dict__,
             },
         )
+
+        # Phase 1: Ingest & page selection
+        current += 1
+        use_llm = args.use_llm or args.use_deepseek
+        if use_llm:
+            _phase(current, total_steps, "Ingesting PDF, keyword-classifying pages, AI filtering evidence...")
+        else:
+            _phase(current, total_steps, "Ingesting PDF, classifying pages, exporting evidence images")
+
         review_page_limit = args.top_pages or config.evidence.top_review_pages
         ingest_pdf(
             Path(args.pdf),
@@ -146,18 +175,65 @@ def main(argv: list[str] | None = None) -> None:
             top_pages=review_page_limit,
             review_roles=config.evidence.review_roles,
         )
+        page_summary = _page_index_summary(work_dir)
+        keyword_pages = page_summary.get("pages_indexed", 0)
+
+        # LLM-based page filtering (narrows keyword-matched evidence to truly relevant pages)
+        if use_llm:
+            provider = config.get_provider(args.llm_provider or ("deepseek" if args.use_deepseek else None))
+            if verbose:
+                print(f"        Keyword matched: {keyword_pages} candidate pages", file=sys.stderr)
+                print(f"        Calling {provider.name} to filter out false positives...", file=sys.stderr)
+            selected = filter_review_pages_with_llm(
+                work_dir, provider,
+                api_key=args.api_key or args.deepseek_api_key,
+                review_roles=config.evidence.review_roles,
+                top_pages=review_page_limit,
+            )
+            if selected:
+                # Re-export evidence for only the LLM-selected pages
+                evidence_pages = export_filtered_evidence(
+                    Path(args.pdf), work_dir, selected,
+                    review_roles=config.evidence.review_roles,
+                )
+                # Update part.json with filtered evidence
+                ir = load_ir(work_dir / "part.json")
+                ir.evidence_pages = evidence_pages
+                save_ir(ir, work_dir / "part.json")
+                if verbose:
+                    before = keyword_pages
+                    after = len(selected)
+                    print(f"        AI filtered: {before} -> {after} pages ({before - after} false positives removed)", file=sys.stderr)
+            else:
+                if verbose:
+                    print(f"        AI filter returned no results; keeping keyword-matched pages", file=sys.stderr)
+
+        if verbose:
+            final = len(load_ir(work_dir / "part.json").evidence_pages)
+            print(f"        Evidence: {final} pages exported to {work_dir / 'evidence'}", file=sys.stderr)
+
         logger.log(
             "ingest",
-            "local",
-            "PyMuPDF",
-            "Index PDF text/tables and export only configured review evidence pages.",
+            "ai" if use_llm else "local",
+            "PyMuPDF" + (" + LLM filter" if use_llm else ""),
+            "Index PDF text/tables, classify pages, and export review evidence pages."
+            + (" LLM filtered keyword-matched candidates to remove false positives." if use_llm else ""),
             inputs={"pdf": args.pdf, "review_roles": config.evidence.review_roles, "top_pages": review_page_limit},
-            outputs=_existing_outputs(work_dir, ["page-index.jsonl", "part.json", "evidence"]),
-            details=_page_index_summary(work_dir),
+            outputs=_existing_outputs(work_dir, ["page-index.jsonl", "part.json", "evidence", "page-filter-decision.json"]),
+            details=page_summary,
         )
+
+        # Phase 2: Extract pins
+        current += 1
+        _phase(current, total_steps, "Extracting pins and packages")
         if args.use_llm or args.use_deepseek:
-            _run_llm_extract(args, work_dir)
             provider = config.get_provider(args.llm_provider or ("deepseek" if args.use_deepseek else None))
+            if verbose:
+                print(f"        Calling {provider.name} API (model: {provider.model}, max_tokens: {provider.max_tokens})...", file=sys.stderr)
+            _run_llm_extract(args, work_dir)
+            if verbose:
+                ir = load_ir(work_dir / "part.json")
+                print(f"        Extracted {len(ir.pins)} pins, {len(ir.packages)} packages", file=sys.stderr)
             logger.log(
                 "extract",
                 "ai",
@@ -172,7 +248,11 @@ def main(argv: list[str] | None = None) -> None:
                 details={"api_key_env": provider.api_key_env, "base_url": provider.base_url},
             )
         else:
+            _phase(current, total_steps, "Extracting pins (local heuristics)")
             extract(work_dir)
+            ir = load_ir(work_dir / "part.json")
+            if verbose:
+                print(f"        Extracted {len(ir.pins)} pins via local heuristics", file=sys.stderr)
             logger.log(
                 "extract",
                 "local",
@@ -180,8 +260,14 @@ def main(argv: list[str] | None = None) -> None:
                 "Extract pins using local text/table heuristics because LLM was not enabled.",
                 outputs=_existing_outputs(work_dir, ["part.json", "pins.csv"]),
             )
+
+        # Phase 3: Symbol decision
+        current += 1
+        _phase(current, total_steps, "Deciding symbol layout (single unit vs split)")
         layout = config.symbol_layout
         decision = decide_symbol_layout(work_dir, layout)
+        if verbose:
+            print(f"        Decision: {'split' if decision.split_units else 'single'} unit(s), source: {decision.source}", file=sys.stderr)
         logger.log(
             "symbol-decision",
             decision.source,
@@ -190,33 +276,69 @@ def main(argv: list[str] | None = None) -> None:
             outputs=_existing_outputs(work_dir, ["symbol-decision.json", "part.json"]),
             details=decision.__dict__,
         )
-        warnings = generate_symbol(work_dir, footprint=args.footprint, run_kipart=not args.no_kipart, layout=layout)
+
+        # Phase 4: Generate symbol(s)
+        current += 1
+        backend = _get_backend(config.backend)
+        ir = load_ir(work_dir / "part.json")
+        if decision.source == "ai":
+            _phase(current, total_steps, f"Generating {backend.name.title()} symbols (multi-variant: AI-decision + opposite)")
+            _write_strategy_report(work_dir, decision, verbose)
+            warnings = backend.generate_symbol_variants(ir, work_dir, layout, footprint=args.footprint)
+        else:
+            _phase(current, total_steps, f"Generating {backend.name.title()} symbol")
+            warnings = backend.generate_symbol(ir, work_dir, layout, footprint=args.footprint)
         for warning in warnings:
-            print(f"WARN {warning}")
+            print(f"WARN {warning}", file=sys.stderr)
+        if verbose and not warnings:
+            sym_path = work_dir / "symbol.kicad_sym"
+            if sym_path.exists():
+                print(f"        Wrote {sym_path}", file=sys.stderr)
+            if decision.source == "ai":
+                for variant in ["symbol_single.kicad_sym", "symbol_split.kicad_sym"]:
+                    vp = work_dir / variant
+                    if vp.exists():
+                        print(f"        Wrote {vp} (variant)", file=sys.stderr)
         logger.log(
             "symbol",
             "local",
-            "KiPart" if not args.no_kipart else "internal KiCad symbol writer",
-            "Generate KiCad symbol and KiPart CSV.",
-            inputs={"footprint": args.footprint, "split_units": layout.split_units, "pin_name_mode": layout.pin_name_mode},
-            outputs=_existing_outputs(work_dir, ["pins.kipart.csv", "symbol.kicad_sym"]),
-            details={"warnings": warnings},
+            backend.name,
+            f"Generate {backend.name} symbol(s)."
+            + (" Multi-variant (AI decision)." if decision.source == "ai" else ""),
+            inputs={"footprint": args.footprint, "split_units": layout.split_units},
+            outputs=_existing_outputs(work_dir, ["pins.kipart.csv", "symbol.kicad_sym",
+                                                  "symbol_single.kicad_sym", "symbol_split.kicad_sym"]),
+            details={"warnings": warnings, "decision_source": decision.source},
         )
-        _match_configured_footprints(work_dir, args.kicad_lib, config)
+
+        # Phase 5: Match footprints
+        current += 1
+        _phase(current, total_steps, f"Matching {backend.name.title()} footprints")
+        library_roots = [args.kicad_lib] if args.kicad_lib else config.kicad_footprint_libraries
+        candidates = backend.match_footprints(ir, work_dir, library_roots)
+        if verbose and candidates:
+            print(f"        Found {len(candidates)} footprint candidates", file=sys.stderr)
         logger.log(
             "footprint",
             "local",
-            "datasheetreader footprint matcher",
-            "Search configured KiCad footprint libraries for compatible existing footprints.",
+            backend.name,
+            f"Search configured footprint libraries for compatible existing footprints.",
             inputs={"kicad_lib": args.kicad_lib, "configured_libraries": config.kicad_footprint_libraries},
             outputs=_existing_outputs(work_dir, ["footprint_candidates.json"]),
         )
-        run_review(work_dir)
+
+        # Phase 6: Review
+        current += 1
+        _phase(current, total_steps, "Running review checks")
+        backend.run_review(ir, work_dir)
+        if verbose:
+            print(f"        Report: {work_dir / 'review-report.md'}", file=sys.stderr)
+        print(f"Done. Output: {work_dir}", file=sys.stderr)
         logger.log(
             "review",
             "local",
-            "datasheetreader review + kicad-cli when available",
-            "Run consistency checks and export symbol SVG when KiCad CLI is installed.",
+            backend.name,
+            "Run consistency checks and export symbol SVG when available.",
             outputs=_existing_outputs(work_dir, ["review-report.md", "symbol-svg", "pipeline-log.jsonl", "pipeline-report.md"]),
         )
 
@@ -234,6 +356,13 @@ def _default_output_dir(pdf_path: Path, part_name: str | None = None) -> Path:
     return Path("output") / (safe_name or "datasheet")
 
 
+def _get_backend(backend_name: str):
+    """Resolve a backend name to a Backend instance."""
+    if backend_name == "kicad":
+        return KiCadBackend()
+    raise ValueError(f"Unknown backend: '{backend_name}'. Supported: kicad")
+
+
 def _match_configured_footprints(work_dir: Path, kicad_lib: str | None, config) -> None:
     library_roots = [kicad_lib] if kicad_lib else config.kicad_footprint_libraries
     for library_root in library_roots:
@@ -244,6 +373,54 @@ def _match_configured_footprints(work_dir: Path, kicad_lib: str | None, config) 
             match_footprints(work_dir, root)
             return
         print(f"WARN KiCad footprint library not found: {root}")
+
+
+def _write_strategy_report(work_dir: Path, decision, verbose: bool) -> None:
+    """Write AI symbol strategy report as Markdown."""
+    lines = [
+        "# Symbol Strategy Report",
+        "",
+        f"**Decision**: {'Split into multiple units' if decision.split_units else 'Single unit'}",
+        f"**Source**: {decision.source}",
+        f"**Strategy**: {decision.strategy}",
+        f"**Confidence**: {decision.confidence:.0%}",
+        "",
+        "## Rationale",
+        "",
+        decision.rationale,
+        "",
+        "## Indicators",
+        "",
+    ]
+    indicators = decision.indicators
+    if isinstance(indicators, dict):
+        for key, value in sorted(indicators.items()):
+            lines.append(f"- **{key}**: {value}")
+    lines.append("")
+    lines.append("## Unit Assignments")
+    lines.append("")
+    unit_assignments = indicators.get("unit_assignments") if isinstance(indicators, dict) else None
+    if unit_assignments and isinstance(unit_assignments, list):
+        for ua in unit_assignments:
+            if isinstance(ua, dict):
+                unit_name = ua.get("unit", "?")
+                pins = ua.get("pins", [])
+                lines.append(f"- **{unit_name}**: {', '.join(str(p) for p in pins)}")
+    else:
+        lines.append("(no explicit unit assignments)")
+    lines.extend([
+        "",
+        "## Variants Generated",
+        "",
+        f"- `symbol.kicad_sym` — primary variant ({'split' if decision.split_units else 'single'} unit)",
+        f"- `symbol_single.kicad_sym` — single-unit variant",
+        f"- `symbol_split.kicad_sym` — split-unit variant",
+        "",
+    ])
+    report_path = work_dir / "symbol-strategy.md"
+    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if verbose:
+        print(f"        AI strategy report: {report_path}", file=sys.stderr)
 
 
 def _existing_outputs(work_dir: Path, names: list[str]) -> dict[str, str]:

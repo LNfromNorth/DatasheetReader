@@ -7,7 +7,8 @@ import unittest
 
 from datasheetreader.config import default_config, load_config, save_config
 from datasheetreader.cli import _default_output_dir
-from datasheetreader.deepseek import normalize_electrical_type, parse_json_content
+from datasheetreader.deepseek import normalize_electrical_type
+from datasheetreader.llm import parse_json_content
 from datasheetreader.extraction import extract_pin_rows, extract_pin_rows_from_pipe_text, extract_pin_rows_from_tables
 from datasheetreader.kicad_symbol_writer import write_kicad_symbol
 from datasheetreader.footprint import match_footprints

@@ -62,6 +62,9 @@ PY
 LLM_ARGS=()
 if [[ -n "$USE_LLM" ]]; then
   LLM_ARGS=(--use-llm)
+  if [[ -n "${DEEPSEEK_MODEL:-}" ]]; then
+    LLM_ARGS+=(--deepseek-model "$DEEPSEEK_MODEL")
+  fi
 else
   echo "WARN no configured LLM API key found; using local PDF table extraction only" >&2
 fi
