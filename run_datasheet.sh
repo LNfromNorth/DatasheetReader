@@ -113,17 +113,28 @@ SELECTED_PIN_COUNT="$REQUESTED_PIN_COUNT"
 
 if [[ -n "$USE_LLM" ]]; then
   echo "[1/2] Identifying selectable datasheet targets..." >&2
-  TARGETS_JSON="$("$PYTHON_BIN" -m datasheetreader targets "$PDF_PATH" \
+  "$PYTHON_BIN" -m datasheetreader targets "$PDF_PATH" \
     --config "$CONFIG_PATH" \
     --part "$REQUESTED_PART" \
     --out "$PREVIEW_DIR" \
-    "${TARGET_DISCOVERY_ARGS[@]}")"
+    "${TARGET_DISCOVERY_ARGS[@]}" >/dev/null
 
-  SELECTED_JSON="$("$PYTHON_BIN" - "$TARGETS_JSON" "$REQUESTED_PART" "$REQUESTED_PACKAGE" "$REQUESTED_PIN_COUNT" "$REQUESTED_INDEX" "$AUTO_SELECT" <<'PY'
+  TARGETS_FILE="$PREVIEW_DIR/targets.json"
+  if [[ ! -s "$TARGETS_FILE" ]]; then
+    echo "WARN target preview did not produce $TARGETS_FILE; falling back to requested/default target" >&2
+    TARGETS_FILE=""
+  fi
+
+  SELECTED_JSON="$("$PYTHON_BIN" - "$TARGETS_FILE" "$REQUESTED_PART" "$REQUESTED_PACKAGE" "$REQUESTED_PIN_COUNT" "$REQUESTED_INDEX" "$AUTO_SELECT" <<'PY'
 import json
 import sys
 
-targets = json.loads(sys.argv[1] or "[]")
+targets_file = sys.argv[1]
+if targets_file:
+    with open(targets_file, encoding="utf-8") as handle:
+        targets = json.load(handle)
+else:
+    targets = []
 requested_part = sys.argv[2].strip().lower()
 requested_package = sys.argv[3].strip().lower()
 requested_pin_count = sys.argv[4].strip()
