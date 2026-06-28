@@ -142,13 +142,14 @@ def _pins_from_table_cells(cells: list[str], page: int, line: str) -> list[Pin]:
             continue
         electrical_type, warnings = normalize_datasheet_pin_type(raw_type)
         for number in numbers:
-            unit, side = infer_unit_and_side(name, electrical_type)
+            cleaned_name = _clean_pin_name(name)
+            unit, side = infer_unit_and_side(cleaned_name, electrical_type)
             pins.append(
                 Pin(
                     number=number,
-                    name=_clean_pin_name(name),
-                    display_name=_clean_pin_name(name).split("/")[0],
-                    functions=[part for part in re.split(r"[/,; ]+", _clean_pin_name(name)) if part],
+                    name=cleaned_name,
+                    display_name=cleaned_name.split("/")[0],
+                    functions=[part for part in re.split(r"[/,; ]+", cleaned_name) if part],
                     electrical_type=electrical_type,
                     unit=unit,
                     side=side,
@@ -166,6 +167,10 @@ def _clean_pin_name(value: str) -> str:
     cleaned = cleaned.replace("GP O", "GPIO")
     cleaned = cleaned.replace(" ", "")
     cleaned = cleaned.replace("_/", "_")
+    cleaned = cleaned.strip("_")
+    cleaned = re.sub(r"_+", "_", cleaned)
+    cleaned = re.sub(r"^(DVDDIO)(\d)$", r"\1_\2", cleaned)
+    cleaned = re.sub(r"^(EN|GND|HV)SWR$", r"\1_SWR", cleaned)
     return cleaned
 
 

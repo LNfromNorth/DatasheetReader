@@ -12,6 +12,7 @@ from datasheetreader.kicad_symbol_writer import write_kicad_symbol
 from datasheetreader.footprint import match_footprints
 from datasheetreader.models import DatasheetPart, PartIR, Pin, PackageCandidate, save_ir
 from datasheetreader.pdf_pipeline import classify_page
+from datasheetreader.symbol_policy import infer_unit_and_side
 from datasheetreader.symbol import write_kipart_csv
 
 
@@ -56,6 +57,8 @@ class SymbolTests(unittest.TestCase):
             self.assertIn("TEST123", text)
             self.assertIn("Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", text)
             self.assertIn("VDD", text)
+            self.assertNotIn("\n\nPin,", text)
+            self.assertIn("Pin,Name,Type,Side,Unit,Style,Hidden", text)
 
     def test_internal_symbol_writer_outputs_kicad_sym(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -159,6 +162,15 @@ class ConfigAndClassificationTests(unittest.TestCase):
         self.assertIn("pin_assignment", assignment_roles)
         self.assertIn("pin_description", description_roles)
         self.assertNotIn("pin_assignment", description_roles)
+
+    def test_rtl_style_pin_names_map_to_function_units(self) -> None:
+        self.assertEqual(infer_unit_and_side("P3MDIAP", "bidirectional")[0], "Ethernet_MDI_Ports")
+        self.assertEqual(
+            infer_unit_and_side("GPIO06/RG2TXCLK/M2MTXCLK/M2PRXCLK", "bidirectional")[0],
+            "Extension_GMAC2_RGMII_MII",
+        )
+        self.assertEqual(infer_unit_and_side("GPIO55/SDA/MDIO", "bidirectional")[0], "Management_SMI_GPIO")
+        self.assertEqual(infer_unit_and_side("EN_SWR", "input")[0], "SerDes_Clock_Reset_Regulator")
 
 
 if __name__ == "__main__":

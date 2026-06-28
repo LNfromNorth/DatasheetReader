@@ -22,16 +22,15 @@ def write_kipart_csv(ir: PartIR, path: Path, footprint: str = "") -> None:
         writer.writerow(["Datasheet:", ir.part.datasheet_url or ir.part.datasheet_file])
         writer.writerow(["Description:", ir.part.description])
         writer.writerow(["Filters:", _footprint_filter(footprint)])
-        writer.writerow([])
-        writer.writerow(["Pin", "Unit", "Type", "Name", "Side", "Style", "Hidden"])
+        writer.writerow(["Pin", "Name", "Type", "Side", "Unit", "Style", "Hidden"])
         for pin in ir.pins:
             writer.writerow(
                 [
                     pin.number,
-                    pin.unit,
-                    pin.electrical_type,
                     pin.display_name or pin.name,
+                    pin.electrical_type,
                     pin.side,
+                    pin.unit,
                     pin.style,
                     "Y" if pin.hidden else "",
                 ]

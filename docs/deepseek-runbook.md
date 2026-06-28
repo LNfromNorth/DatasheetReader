@@ -8,7 +8,7 @@
 
 ```bash
 cd /home/hubotao/Workspace/DatasheetReader
-python -m venv .venv
+/home/hubotao/.pyenv/versions/3.12.9/bin/python -m venv .venv
 source .venv/bin/activate
 pip install -e ".[full]"
 ```
@@ -17,6 +17,21 @@ pip install -e ".[full]"
 
 - `PyMuPDF`：解析和渲染 PDF；
 - `KiPart`：从 pin CSV 生成 `.kicad_sym`。
+
+KiPart 依赖 `pandas`，而 `pandas` 需要 Python 的 `_ctypes` 模块。若看到：
+
+```text
+ModuleNotFoundError: No module named '_ctypes'
+```
+
+说明当前 Python 构建不完整。请换用带 `_ctypes` 的 Python，例如本机验证通过的 `3.12.9`。检查命令：
+
+```bash
+.venv/bin/python - <<'PY'
+import _ctypes, pandas, kipart
+print("KiPart environment OK")
+PY
+```
 
 KiCad CLI 是外部程序。如果本机安装了 KiCad，`review` 阶段会尝试用 `kicad-cli` 导出 SVG。
 
@@ -141,6 +156,17 @@ PYTHONPATH=src python -m datasheetreader generate-symbol output/YOUR_PART_NUMBER
 ```bash
 PYTHONPATH=src python -m datasheetreader generate-symbol output/YOUR_PART_NUMBER --no-kipart
 ```
+
+当前程序会优先调用 KiPart。只有在 KiPart 不存在或运行失败时，才使用内部 fallback writer。
+
+大引脚器件会按功能设置 KiPart `unit`，例如：
+
+- `Power_Ground`
+- `Ethernet_MDI_Ports`
+- `Extension_GMAC2_RGMII_MII`
+- `LED_Strapping_GPIO`
+- `Management_SMI_GPIO`
+- `SerDes_Clock_Reset_Regulator`
 
 ### 4.4 匹配已有 footprint
 

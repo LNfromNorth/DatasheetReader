@@ -9,6 +9,7 @@ keys
 .mypy_cache/
 .ruff_cache/
 .venv/
+.venv*/
 venv/
 dist/
 build/
