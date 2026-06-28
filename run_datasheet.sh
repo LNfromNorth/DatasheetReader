@@ -125,6 +125,92 @@ if [[ -n "$USE_LLM" ]]; then
     TARGETS_FILE=""
   fi
 
+  if [[ -n "$TARGETS_FILE" && -z "$REQUESTED_INDEX" && -z "$REQUESTED_PACKAGE" && -z "$REQUESTED_PIN_COUNT" && -z "$AUTO_SELECT" ]]; then
+    RECOMMENDATION="$("$PYTHON_BIN" - "$TARGETS_FILE" "$REQUESTED_PART" <<'PY'
+import json
+import sys
+
+targets_file = sys.argv[1]
+requested_part = sys.argv[2].strip().lower()
+
+with open(targets_file, encoding="utf-8") as handle:
+    targets = json.load(handle)
+
+def norm(value):
+    return str(value or "").strip().lower()
+
+def score(target):
+    value = 0
+    if requested_part and requested_part in norm(target.get("part_number")):
+        value += 4
+    value += float(target.get("confidence") or 0.0)
+    return value
+
+def label(target, index):
+    bits = [
+        target.get("part_number") or "<unknown part>",
+        target.get("package") or target.get("package_family") or "",
+        f"{target.get('pin_count')} pins" if target.get("pin_count") else "",
+        target.get("package_code") or "",
+    ]
+    head = " | ".join(str(bit) for bit in bits if bit)
+    confidence = target.get("confidence")
+    suffix = f" confidence={confidence:.2f}" if isinstance(confidence, (int, float)) else ""
+    rationale = target.get("rationale") or target.get("description") or ""
+    if rationale:
+        suffix += f" - {rationale}"
+    return f"{index}. {head}{suffix}"
+
+if not targets:
+    print("0 0")
+    raise SystemExit
+
+recommended = max(targets, key=score)
+recommended_number = targets.index(recommended) + 1
+print("", file=sys.stderr)
+print("Available datasheet targets:", file=sys.stderr)
+for idx, target in enumerate(targets, start=1):
+    marker = " [recommended]" if idx == recommended_number else ""
+    print(label(target, idx) + marker, file=sys.stderr)
+print("", file=sys.stderr)
+print(f"{recommended_number} {len(targets)}")
+PY
+)"
+    read -r RECOMMENDED_INDEX TARGET_COUNT <<< "$RECOMMENDATION"
+    if [[ "${TARGET_COUNT:-0}" -gt 1 ]]; then
+      TARGET_PROMPT="Select target [1-${TARGET_COUNT}] (default ${RECOMMENDED_INDEX}): "
+      TARGET_CHOICE=""
+      if [[ -t 0 ]]; then
+        while true; do
+          read -r -p "$TARGET_PROMPT" TARGET_CHOICE
+          TARGET_CHOICE="${TARGET_CHOICE:-$RECOMMENDED_INDEX}"
+          if [[ "$TARGET_CHOICE" =~ ^[0-9]+$ && "$TARGET_CHOICE" -ge 1 && "$TARGET_CHOICE" -le "$TARGET_COUNT" ]]; then
+            break
+          fi
+          echo "Invalid target index: $TARGET_CHOICE" >&2
+        done
+      elif [[ -r /dev/tty && -w /dev/tty ]]; then
+        while true; do
+          printf "%s" "$TARGET_PROMPT" > /dev/tty
+          read -r TARGET_CHOICE < /dev/tty
+          TARGET_CHOICE="${TARGET_CHOICE:-$RECOMMENDED_INDEX}"
+          if [[ "$TARGET_CHOICE" =~ ^[0-9]+$ && "$TARGET_CHOICE" -ge 1 && "$TARGET_CHOICE" -le "$TARGET_COUNT" ]]; then
+            break
+          fi
+          echo "Invalid target index: $TARGET_CHOICE" > /dev/tty
+        done
+      else
+        echo "Multiple targets found but no interactive input is available; auto-selected recommended target." >&2
+        TARGET_CHOICE="$RECOMMENDED_INDEX"
+      fi
+      REQUESTED_INDEX="$TARGET_CHOICE"
+    elif [[ "${TARGET_COUNT:-0}" -eq 1 ]]; then
+      REQUESTED_INDEX="1"
+    fi
+  elif [[ -n "$AUTO_SELECT" ]]; then
+    echo "TARGET_AUTO_SELECT is set; using the recommended target." >&2
+  fi
+
   SELECTED_JSON="$("$PYTHON_BIN" - "$TARGETS_FILE" "$REQUESTED_PART" "$REQUESTED_PACKAGE" "$REQUESTED_PIN_COUNT" "$REQUESTED_INDEX" "$AUTO_SELECT" <<'PY'
 import json
 import sys
@@ -139,7 +225,6 @@ requested_part = sys.argv[2].strip().lower()
 requested_package = sys.argv[3].strip().lower()
 requested_pin_count = sys.argv[4].strip()
 requested_index = sys.argv[5].strip()
-auto_select = sys.argv[6].strip().lower() in {"1", "true", "yes", "y"}
 
 def norm(value):
     return str(value or "").strip().lower()
@@ -161,21 +246,6 @@ def score(target):
     value += float(target.get("confidence") or 0.0)
     return value
 
-def label(target, index):
-    bits = [
-        target.get("part_number") or "<unknown part>",
-        target.get("package") or target.get("package_family") or "",
-        f"{target.get('pin_count')} pins" if target.get("pin_count") else "",
-        target.get("package_code") or "",
-    ]
-    head = " | ".join(str(bit) for bit in bits if bit)
-    confidence = target.get("confidence")
-    suffix = f" confidence={confidence:.2f}" if isinstance(confidence, (int, float)) else ""
-    rationale = target.get("rationale") or target.get("description") or ""
-    if rationale:
-        suffix += f" - {rationale}"
-    return f"{index}. {head}{suffix}"
-
 def choose_by_index(index_text):
     try:
         index = int(index_text)
@@ -185,12 +255,6 @@ def choose_by_index(index_text):
         raise SystemExit(f"ERROR TARGET_INDEX {index} is out of range 1..{len(targets)}")
     return targets[index - 1]
 
-def open_tty():
-    try:
-        return open("/dev/tty", "r+", encoding="utf-8")
-    except OSError:
-        return None
-
 if targets:
     recommended = max(targets, key=score)
     if requested_index:
@@ -199,34 +263,8 @@ if targets:
         selected = recommended
     elif len(targets) == 1:
         selected = targets[0]
-    elif auto_select:
-        selected = recommended
-        print("Multiple targets found; auto-selected recommended target.", file=sys.stderr)
     else:
-        recommended_number = targets.index(recommended) + 1
-        tty = open_tty()
-        if tty is None:
-            selected = recommended
-            print("Multiple targets found but no interactive terminal is available; auto-selected recommended target.", file=sys.stderr)
-        else:
-            with tty:
-                print("", file=tty)
-                print("Available datasheet targets:", file=tty)
-                for idx, target in enumerate(targets, start=1):
-                    marker = " [recommended]" if idx == recommended_number else ""
-                    print(label(target, idx) + marker, file=tty)
-                print("", file=tty)
-                while True:
-                    print(f"Select target [1-{len(targets)}] (default {recommended_number}): ", end="", file=tty, flush=True)
-                    answer = tty.readline().strip()
-                    if not answer:
-                        selected = recommended
-                        break
-                    try:
-                        selected = choose_by_index(answer)
-                        break
-                    except SystemExit as exc:
-                        print(exc, file=tty)
+        selected = recommended
 else:
     selected = {
         "part_number": sys.argv[2],
