@@ -13,7 +13,7 @@ from datasheetreader.footprint import match_footprints
 from datasheetreader.models import DatasheetPart, PartIR, Pin, PackageCandidate, save_ir
 from datasheetreader.pdf_pipeline import classify_page
 from datasheetreader.symbol_policy import infer_unit_and_side
-from datasheetreader.symbol import write_kipart_csv
+from datasheetreader.symbol import write_kipart_csv, write_kipart_csv_with_options
 
 
 class ExtractionTests(unittest.TestCase):
@@ -43,6 +43,20 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual(pins[1].electrical_type, "power_in")
         self.assertEqual(pins[3].electrical_type, "bidirectional")
 
+    def test_multifunction_pin_names_are_normalized(self) -> None:
+        table = """
+        Name | Pin No. | Type
+        GPIO02/RG2 TXD2/M2M TXD2/ M2P RXD2/UART TX | 46 | I/O
+        GPIO05/RG2 TXCTL/M2M TXE N/M2P RXDV/SPIF D0 | 49 | I/O
+        GPIO08/RG2 RXCTL/M2M RXD V/M2P TXEN | 52 | I/O
+        GPIO54/SCK/MDC/EN EEE | 87 | I/O
+        """
+        pins = extract_pin_rows_from_tables([table], page=19)
+        self.assertEqual(pins[0].name, "GPIO02/RG2_TXD2/M2M_TXD2/M2P_RXD2/UART_TX")
+        self.assertEqual(pins[1].name, "GPIO05/RG2_TXCTL/M2M_TXEN/M2P_RXDV/SPIF_D0")
+        self.assertEqual(pins[2].name, "GPIO08/RG2_RXCTL/M2M_RXDV/M2P_TXEN")
+        self.assertEqual(pins[3].name, "GPIO54/SCK/MDC/EN_EEE")
+
 
 class SymbolTests(unittest.TestCase):
     def test_write_kipart_csv(self) -> None:
@@ -59,6 +73,28 @@ class SymbolTests(unittest.TestCase):
             self.assertIn("VDD", text)
             self.assertNotIn("\n\nPin,", text)
             self.assertIn("Pin,Name,Type,Side,Unit,Style,Hidden", text)
+
+    def test_write_kipart_csv_uses_full_pin_name_by_default(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pins.kipart.csv"
+            ir = PartIR(
+                part=DatasheetPart(mpn="TEST123"),
+                pins=[
+                    Pin(
+                        number="1",
+                        name="GPIO02/RG2_TXD2/M2M_TXD2/M2P_RXD2/UART_TX",
+                        display_name="GPIO02",
+                    )
+                ],
+            )
+            write_kipart_csv(ir, path)
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("GPIO02/RG2_TXD2/M2M_TXD2/M2P_RXD2/UART_TX", text)
+
+            write_kipart_csv_with_options(ir, path, pin_name_mode="primary")
+            text = path.read_text(encoding="utf-8")
+            self.assertIn(",GPIO02,", text)
+            self.assertNotIn("RG2_TXD2", text)
 
     def test_internal_symbol_writer_outputs_kicad_sym(self) -> None:
         with TemporaryDirectory() as tmp:

@@ -169,9 +169,37 @@ def _clean_pin_name(value: str) -> str:
     cleaned = cleaned.replace("_/", "_")
     cleaned = cleaned.strip("_")
     cleaned = re.sub(r"_+", "_", cleaned)
-    cleaned = re.sub(r"^(DVDDIO)(\d)$", r"\1_\2", cleaned)
-    cleaned = re.sub(r"^(EN|GND|HV)SWR$", r"\1_SWR", cleaned)
-    return cleaned
+    return "/".join(_normalize_signal_token(token) for token in cleaned.split("/"))
+
+
+def _normalize_signal_token(token: str) -> str:
+    token = token.strip("_")
+    token = re.sub(r"_+", "_", token)
+    token = re.sub(r"^(DVDDIO)(\d)$", r"\1_\2", token)
+    token = re.sub(r"^(EN|GND|HV)SWR$", r"\1_SWR", token)
+    token = re.sub(r"^(RG2)(TXD|RXD)(\d)$", r"\1_\2\3", token)
+    token = re.sub(r"^(RG2)(TXCTL|TXCLK|RXCTL|RXCLK)$", r"\1_\2", token)
+    token = re.sub(r"^(M2M|M2P)(TXD|RXD)(\d)$", r"\1_\2\3", token)
+    token = re.sub(r"^(M2M|M2P)(TXCLK|RXCLK|TXEN|RXDV)$", r"\1_\2", token)
+    token = token.replace("M2MTXE_N", "M2M_TXEN")
+    token = token.replace("M2MTXC_LK", "M2M_TXCLK")
+    token = token.replace("M2MRXC_LK", "M2M_RXCLK")
+    token = token.replace("M2MRXD_V", "M2M_RXDV")
+    token = token.replace("M2PRXC_LK", "M2P_RXCLK")
+    token = token.replace("M2PTXC_LK", "M2P_TXCLK")
+    token = token.replace("UARTTX", "UART_TX")
+    token = token.replace("UARTRX", "UART_RX")
+    token = re.sub(r"^SPIF(CLK|CS|D\d)$", r"SPIF_\1", token)
+    token = token.replace("EEPROMMOD", "EEPROM_MOD")
+    token = token.replace("ENPWRLIGHT", "EN_PWRLIGHT")
+    token = token.replace("ENSPIF", "EN_SPIF")
+    token = token.replace("DIS8051", "DIS_8051")
+    token = token.replace("ENPHY", "EN_PHY")
+    token = token.replace("LEDDA", "LED_DA")
+    token = token.replace("LEDCK", "LED_CK")
+    token = token.replace("SMISEL", "SMI_SEL")
+    token = token.replace("ENEEE", "EN_EEE")
+    return token
 
 
 def extract(work_dir: Path) -> list[Pin]:

@@ -77,12 +77,20 @@ export DEEPSEEK_BASE_URL="https://api.deepseek.com"
     "pin_length_mm": 5.08,
     "max_pins_per_side": 32,
     "font_size_mm": 1.0,
-    "split_units": true
+    "split_units": true,
+    "pin_name_mode": "full"
   }
 }
 ```
 
 大引脚器件如果出现 pin 名称拥挤，可以增大 `pin_spacing_mm` 或减小 `max_pins_per_side`。
+
+`pin_name_mode` 控制最终 symbol 的 pin 名称：
+
+- `full`：默认值，显示完整多功能名称，例如 `GPIO02/RG2_TXD2/M2M_TXD2/M2P_RXD2/UART_TX`。
+- `primary`：只显示 `/` 前的主名称，例如 `GPIO02`，更紧凑但需要对照 datasheet。
+
+对 MCU、SoC、交换芯片等多复用 pin 器件，建议使用 `full`。
 
 ## 3. 一键运行
 

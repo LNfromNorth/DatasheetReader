@@ -49,6 +49,7 @@ def main(argv: list[str] | None = None) -> None:
     gen.add_argument("--no-kipart", action="store_true")
     gen.add_argument("--pin-spacing", type=float)
     gen.add_argument("--max-pins-per-side", type=int)
+    gen.add_argument("--pin-name-mode", choices=["full", "primary"])
     gen.add_argument("--no-split-units", action="store_true")
 
     match = sub.add_parser("match-footprint")
@@ -100,6 +101,8 @@ def main(argv: list[str] | None = None) -> None:
             layout.pin_spacing_mm = args.pin_spacing
         if args.max_pins_per_side is not None:
             layout.max_pins_per_side = args.max_pins_per_side
+        if args.pin_name_mode:
+            layout.pin_name_mode = args.pin_name_mode
         if args.no_split_units:
             layout.split_units = False
         warnings = generate_symbol(

@@ -148,9 +148,10 @@ def _single_pin(pin: Pin, x: float, y: float, side: str, layout: SymbolLayoutCon
     pin_type = PIN_TYPE_MAP.get(pin.electrical_type, "unspecified")
     rotation = PIN_ROTATION[side]
     font = layout.font_size_mm
+    pin_name = pin.display_name if layout.pin_name_mode == "primary" else pin.name
     return [
         f'      (pin {pin_type} line (at {x:.2f} {y:.2f} {rotation}) (length {layout.pin_length_mm:.2f})',
-        f'        (name "{_escape_string(pin.display_name or pin.name)}" (effects (font (size {font:.2f} {font:.2f}))))',
+        f'        (name "{_escape_string(pin_name or pin.display_name)}" (effects (font (size {font:.2f} {font:.2f}))))',
         f'        (number "{_escape_string(pin.number)}" (effects (font (size {font:.2f} {font:.2f}))))',
         "      )",
     ]

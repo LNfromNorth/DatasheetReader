@@ -34,6 +34,7 @@ class SymbolLayoutConfig:
     max_pins_per_side: int = 32
     font_size_mm: float = 1.0
     split_units: bool = True
+    pin_name_mode: str = "full"
 
 
 @dataclass
@@ -127,6 +128,6 @@ def app_config_to_dict(config: AppConfig) -> dict[str, Any]:
             "max_pins_per_side": config.symbol_layout.max_pins_per_side,
             "font_size_mm": config.symbol_layout.font_size_mm,
             "split_units": config.symbol_layout.split_units,
+            "pin_name_mode": config.symbol_layout.pin_name_mode,
         },
     }
-

@@ -12,6 +12,15 @@ from .models import PartIR, load_ir
 
 
 def write_kipart_csv(ir: PartIR, path: Path, footprint: str = "") -> None:
+    write_kipart_csv_with_options(ir, path, footprint=footprint)
+
+
+def write_kipart_csv_with_options(
+    ir: PartIR,
+    path: Path,
+    footprint: str = "",
+    pin_name_mode: str = "full",
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
@@ -27,7 +36,7 @@ def write_kipart_csv(ir: PartIR, path: Path, footprint: str = "") -> None:
             writer.writerow(
                 [
                     pin.number,
-                    pin.display_name or pin.name,
+                    _pin_label(pin, pin_name_mode),
                     pin.electrical_type,
                     pin.side,
                     pin.unit,
@@ -52,7 +61,8 @@ def generate_symbol(
     ir = load_ir(work_dir / "part.json")
     warnings: list[str] = []
     kipart_csv = work_dir / "pins.kipart.csv"
-    write_kipart_csv(ir, kipart_csv, footprint=footprint)
+    layout = layout or SymbolLayoutConfig()
+    write_kipart_csv_with_options(ir, kipart_csv, footprint=footprint, pin_name_mode=layout.pin_name_mode)
     if not run_kipart:
         write_kicad_symbol(ir, work_dir / "symbol.kicad_sym", footprint=footprint, layout=layout)
         return warnings
@@ -83,3 +93,9 @@ def _find_kipart() -> str | None:
     if candidate.exists():
         return str(candidate)
     return None
+
+
+def _pin_label(pin, mode: str) -> str:
+    if mode == "primary":
+        return pin.display_name or pin.name
+    return pin.name or pin.display_name
