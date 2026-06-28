@@ -97,8 +97,11 @@ def write_report(work_dir: Path, checks: list[CheckResult]) -> None:
         "part.json",
         "pins.csv",
         "pins.kipart.csv",
+        "symbol-decision.json",
         "symbol.kicad_sym",
         "footprint_candidates.json",
+        "pipeline-log.jsonl",
+        "pipeline-report.md",
     ]:
         if (work_dir / name).exists():
             lines.append(f"- {name}")

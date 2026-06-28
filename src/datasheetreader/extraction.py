@@ -65,6 +65,7 @@ def extract_pin_rows_from_tables(tables: list[str], page: int) -> list[Pin]:
     pins: list[Pin] = []
     for table in tables:
         if not _looks_like_assignment_table(table):
+            pins.extend(extract_pin_rows_from_pipe_text(table, page))
             continue
         for raw_line in table.splitlines():
             line = raw_line.strip()
@@ -79,6 +80,47 @@ def extract_pin_rows_from_tables(tables: list[str], page: int) -> list[Pin]:
             if _is_header_row(cells):
                 continue
             pins.extend(_pins_from_table_cells(cells, page, line))
+    return pins
+
+
+def extract_pin_rows_from_pipe_text(text: str, page: int) -> list[Pin]:
+    pins: list[Pin] = []
+    for raw_line in text.splitlines():
+        if "|" not in raw_line:
+            continue
+        cells = [cell.strip() for cell in raw_line.split("|")]
+        cells = [cell for cell in cells if cell]
+        if len(cells) < 3 or _is_header_row(cells):
+            continue
+        name, number_text, raw_type = cells[:3]
+        if not re.search(r"\d", number_text):
+            continue
+        if len(name) > 120:
+            continue
+        description = " | ".join(cells[3:]).strip()
+        electrical_type, warnings = normalize_datasheet_pin_type(raw_type)
+        if electrical_type == "unspecified":
+            inferred_type, inferred_warnings = infer_pin_type(name, description)
+            electrical_type = inferred_type
+            warnings.extend(inferred_warnings)
+        for number in re.findall(r"\d+", number_text):
+            cleaned_name = _clean_pin_name(name)
+            unit, side = infer_unit_and_side(cleaned_name, electrical_type)
+            pins.append(
+                Pin(
+                    number=number,
+                    name=cleaned_name,
+                    display_name=cleaned_name.split("/")[0],
+                    functions=[part for part in re.split(r"[/,; ]+", cleaned_name) if part],
+                    electrical_type=electrical_type,
+                    unit=unit,
+                    side=side,
+                    description=description or f"Datasheet type: {raw_type}",
+                    source=SourceRef(page=page, kind="pipe_text", text=raw_line.strip()),
+                    confidence=0.78 if not warnings else 0.68,
+                    warnings=warnings,
+                )
+            )
     return pins
 
 
@@ -207,11 +249,13 @@ def extract(work_dir: Path) -> list[Pin]:
     page_index = _read_page_index(work_dir)
     pins: list[Pin] = []
     for item in page_index:
-        if "pin_table" not in item.get("roles", []):
+        roles = item.get("roles", [])
+        if "pin_table" not in roles and "pin_description" not in roles and "pin_assignment" not in roles:
             continue
         table_pins = extract_pin_rows_from_tables(item.get("tables") or [], item["page"])
         pins.extend(table_pins)
-        if not item.get("tables"):
+        pins.extend(extract_pin_rows_from_pipe_text(item.get("text", ""), item["page"]))
+        if not item.get("tables") or "pin_description" in roles:
             pins.extend(extract_pin_rows(item.get("text", ""), item["page"]))
     ir.pins = dedupe_pins(pins)
     if not ir.packages:

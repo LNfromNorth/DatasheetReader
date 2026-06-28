@@ -8,11 +8,12 @@ import unittest
 from datasheetreader.config import default_config, load_config, save_config
 from datasheetreader.cli import _default_output_dir
 from datasheetreader.deepseek import normalize_electrical_type, parse_json_content
-from datasheetreader.extraction import extract_pin_rows, extract_pin_rows_from_tables
+from datasheetreader.extraction import extract_pin_rows, extract_pin_rows_from_pipe_text, extract_pin_rows_from_tables
 from datasheetreader.kicad_symbol_writer import write_kicad_symbol
 from datasheetreader.footprint import match_footprints
 from datasheetreader.models import DatasheetPart, PartIR, Pin, PackageCandidate, save_ir
 from datasheetreader.pdf_pipeline import classify_page
+from datasheetreader.symbol_decision import decide_symbol_layout
 from datasheetreader.symbol_policy import infer_unit_and_side
 from datasheetreader.symbol import write_kipart_csv, write_kipart_csv_with_options
 
@@ -57,6 +58,18 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual(pins[1].name, "GPIO05/RG2_TXCTL/M2M_TXEN/M2P_RXDV/SPIF_D0")
         self.assertEqual(pins[2].name, "GPIO08/RG2_RXCTL/M2M_RXDV/M2P_TXEN")
         self.assertEqual(pins[3].name, "GPIO54/SCK/MDC/EN_EEE")
+
+    def test_pipe_text_pin_description_rows_are_extracted(self) -> None:
+        text = """
+        Pin Name | Pin No. | Type | Function
+        GPIO0 | 1 | I/O | Boot strapping, ADC2_CH1
+        VDD | 5 | P | Power supply
+        GND | 6 | G | Ground
+        """
+        pins = extract_pin_rows_from_pipe_text(text, page=12)
+        self.assertEqual([pin.number for pin in pins], ["1", "5", "6"])
+        self.assertEqual(pins[0].name, "GPIO0")
+        self.assertEqual(pins[0].electrical_type, "bidirectional")
 
 
 class SymbolTests(unittest.TestCase):
@@ -196,6 +209,9 @@ class ConfigAndClassificationTests(unittest.TestCase):
         self.assertEqual(loaded.get_provider().api_key_env, "DEEPSEEK_API_KEY")
         self.assertEqual(loaded.symbol_layout.pin_name_mode, "full")
         self.assertTrue(loaded.symbol_layout.split_units)
+        self.assertIn("pin_description", loaded.evidence.review_roles)
+        self.assertNotIn("table_of_contents", loaded.evidence.review_roles)
+        self.assertIn("table_of_contents", loaded.evidence.ai_context_roles)
 
     def test_run_default_output_dir_is_sanitized(self) -> None:
         self.assertEqual(_default_output_dir(Path("docs/My Part?.pdf")), Path("output/My_Part"))
@@ -211,6 +227,61 @@ class ConfigAndClassificationTests(unittest.TestCase):
         self.assertIn("pin_assignment", assignment_roles)
         self.assertIn("pin_description", description_roles)
         self.assertNotIn("pin_assignment", description_roles)
+
+    def test_table_of_contents_is_not_a_review_role(self) -> None:
+        roles, _ = classify_page(
+            """
+            Contents
+            1 Overview ................ 1
+            2 Pin Definitions ........ 10
+            3 Package Information .... 22
+            4 Electrical Characteristics 31
+            """
+        )
+        config = default_config()
+        self.assertIn("table_of_contents", roles)
+        self.assertFalse(set(roles).intersection(config.evidence.review_roles))
+
+    def test_esp32_style_pin_description_is_detected(self) -> None:
+        roles, _ = classify_page(
+            """
+            Pin Name | No. | Type | Function
+            GPIO0 | 25 | I/O | Boot strapping, RTC GPIO11, ADC2_CH1, TOUCH1
+            GPIO1 | 35 | I/O | U0TXD, CLK_OUT3
+            GPIO2 | 24 | I/O | ADC2_CH2, TOUCH2, HSPIWP
+            GPIO3 | 34 | I/O | U0RXD
+            GPIO4 | 26 | I/O | ADC2_CH0, TOUCH0
+            GPIO5 | 29 | I/O | VSPICS0
+            """
+        )
+        self.assertIn("pin_description", roles)
+
+    def test_symbol_decision_prefers_single_unit_for_48_pins(self) -> None:
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            ir = PartIR(
+                part=DatasheetPart(mpn="ESP32_STYLE"),
+                pins=[
+                    Pin(number=str(i), name=f"GPIO{i}", unit="GPIO", side="left" if i <= 24 else "right")
+                    for i in range(1, 49)
+                ],
+            )
+            save_ir(ir, work / "part.json")
+            layout = default_config().symbol_layout
+            decision = decide_symbol_layout(work, layout)
+            self.assertFalse(decision.split_units)
+            self.assertFalse(layout.split_units)
+
+    def test_symbol_decision_splits_large_pin_count(self) -> None:
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            ir = PartIR(
+                part=DatasheetPart(mpn="LARGE"),
+                pins=[Pin(number=str(i), name=f"P{i}", unit="GPIO", side="left") for i in range(1, 129)],
+            )
+            save_ir(ir, work / "part.json")
+            decision = decide_symbol_layout(work, default_config().symbol_layout)
+            self.assertTrue(decision.split_units)
 
     def test_rtl_style_pin_names_map_to_function_units(self) -> None:
         self.assertEqual(infer_unit_and_side("P3MDIAP", "bidirectional")[0], "Ethernet_MDI_Ports")

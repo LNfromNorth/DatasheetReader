@@ -49,8 +49,34 @@ KiCad CLI 是外部程序。如果本机安装了 KiCad，`review` 阶段会尝�
   "llm_provider": "deepseek",
   "kicad_footprint_libraries": ["/usr/share/kicad/footprints"],
   "symbol_layout": {
+    "mode": "auto",
+    "ai_decision": true,
+    "single_unit_pin_limit": 64,
+    "split_pin_threshold": 96,
     "split_units": true,
     "pin_name_mode": "full"
+  },
+  "evidence": {
+    "review_roles": [
+      "pin_assignment",
+      "pin_description",
+      "pinout_diagram",
+      "package_reference",
+      "mechanical_drawing",
+      "land_pattern"
+    ],
+    "ai_context_roles": [
+      "pin_assignment",
+      "pin_description",
+      "pinout_diagram",
+      "package_reference",
+      "mechanical_drawing",
+      "land_pattern",
+      "ordering",
+      "table_of_contents"
+    ],
+    "top_review_pages": 16,
+    "top_ai_pages": 16
   }
 }
 ```
@@ -112,6 +138,21 @@ PYTHONPATH=src python -m datasheetreader init-config --out datasheetreader.confi
 
 对 MCU、SoC、交换芯片等多复用 pin 器件，建议使用 `full`。
 
+`symbol_layout.mode` 控制分块策略：
+
+- `auto`：默认。优先采用 AI 的 `symbol_decision`，没有 AI 时使用本地指标；
+- `single`：强制生成单 unit symbol；
+- `split`：强制按 unit 生成多 part symbol。
+
+`auto` 模式下的判断指标包括：
+
+- pin 数较少，例如 ESP32 这类 48-pin 器件，且侧边密度可读时优先单 unit；
+- pin 数超过 `split_pin_threshold` 时拆分；
+- 单侧 pin 数超过 `max_pins_per_side` 时拆分；
+- datasheet/AI 明确识别出独立功能区，并且拆分有利于原理图布局时拆分。
+
+`evidence.review_roles` 控制最终给人工看的证据页。默认不会把目录页和仅 ordering 的页面输出到最终审核证据中。`evidence.ai_context_roles` 控制给 AI 参考的页，目录页可以作为 AI 上下文，但不会默认展示给人工审核。
+
 ## 3. 一键运行
 
 推荐使用根目录脚本。只需要传入 datasheet PDF：
@@ -127,7 +168,7 @@ PYTHONPATH=src python -m datasheetreader init-config --out datasheetreader.confi
 - 使用 `.venv/bin/python`，如果不存在则使用 `python3`；
 - 按 PDF 文件名创建 `output/<PDF文件名>/`；
 - 有 API key 时调用 LLM 抽取 pin 信息，没有 API key 时降级为本地 PDF 表格抽取；
-- 生成 `pins.csv`、`pins.kipart.csv`、`symbol.kicad_sym`、证据页和审核报告。
+- 生成 `pins.csv`、`pins.kipart.csv`、`symbol.kicad_sym`、证据页、symbol 决策文件和审核/流程报告。
 
 可选地指定 part name：
 
@@ -187,6 +228,7 @@ PYTHONPATH=src python -m datasheetreader extract output/YOUR_PART_NUMBER \
 - `deepseek-extraction.json`：DeepSeek 原始结构化结果；
 - `part.json`：归一化后的 IR；
 - `pins.csv`：人工可审核 pin 表。
+- `symbol_decision`：写入 `part.json`，记录 AI 对单 unit/多 unit 的建议、理由和指标。
 
 ### 4.3 生成 KiCad symbol
 
@@ -197,6 +239,7 @@ PYTHONPATH=src python -m datasheetreader generate-symbol output/YOUR_PART_NUMBER
 输出：
 
 - `pins.kipart.csv`；
+- `symbol-decision.json`；
 - `symbol.kicad_sym`，前提是已安装 KiPart。
 
 如果只想生成 KiPart CSV，不调用 KiPart：
@@ -248,6 +291,9 @@ output/YOUR_PART_NUMBER/
   pins.kipart.csv
   symbol.kicad_sym
   footprint_candidates.json
+  symbol-decision.json
+  pipeline-log.jsonl
+  pipeline-report.md
   review-report.md
   evidence/
     page-003.png
@@ -263,6 +309,8 @@ output/YOUR_PART_NUMBER/
 必须人工检查：
 
 - `pins.csv` 中 pin number/name 是否和 datasheet 一致；
+- `evidence/` 中是否覆盖所有 pin assignment、pin description、package/mechanical/land pattern 页面；
+- `symbol-decision.json` 中单 unit/多 unit 决策是否符合原理图使用习惯；
 - NC/DNC/EP 是否正确；
 - electrical type 是否合理；
 - power/GND/GPIO 是否分组合理；

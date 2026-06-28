@@ -72,6 +72,7 @@ def _score(text: str, keywords: Iterable[str]) -> float:
 def classify_page(text: str) -> tuple[list[str], float]:
     lower = text.lower()
     role_scores = {
+        "table_of_contents": 0.0,
         "pin_assignment": 0.0,
         "pin_description": 0.0,
         "pinout_diagram": 0.0,
@@ -80,12 +81,16 @@ def classify_page(text: str) -> tuple[list[str], float]:
         "land_pattern": 0.0,
         "ordering": _score(text, ORDERING_KEYWORDS),
     }
+    if _looks_like_table_of_contents(text):
+        return ["table_of_contents"], 0.8
     if _looks_like_pin_assignment_text(text):
         role_scores["pin_assignment"] = 0.9
     elif re.search(r"\bpin no\.\b", lower) and re.search(r"\btype\b", lower):
         role_scores["pin_assignment"] = 0.45
     if re.search(r"\bpin descriptions?\b|pin name\s*\|?\s*pin no\.?\s*\|?\s*type\s*\|?\s*description", lower):
         role_scores["pin_description"] = 0.75
+    elif _looks_like_pin_description_text(text):
+        role_scores["pin_description"] = 0.65
     if re.search(r"\bfigure\b.{0,80}\bpin assignments?\b|lqfp[- ]?\d+|package size", lower, re.S):
         role_scores["pinout_diagram"] = 0.65
         role_scores["package_reference"] = max(role_scores["package_reference"], 0.55)
@@ -101,6 +106,15 @@ def classify_page(text: str) -> tuple[list[str], float]:
     return roles, round(score, 3)
 
 
+def _looks_like_table_of_contents(text: str) -> bool:
+    lower = text.lower()
+    if "contents" not in lower and "table of contents" not in lower:
+        return False
+    section_lines = re.findall(r"^\s*\d+(?:\.\d+)*\s+.+?\s+\d+\s*$", text, re.M)
+    dotted_lines = re.findall(r"\.{4,}\s*\d+\s*$", text, re.M)
+    return len(section_lines) + len(dotted_lines) >= 4
+
+
 def _looks_like_pin_assignment_text(text: str) -> bool:
     if "description" in text.lower() and "pin assignments table" not in text.lower():
         return False
@@ -110,7 +124,34 @@ def _looks_like_pin_assignment_text(text: str) -> bool:
     return len(rows) >= 3
 
 
-def ingest_pdf(pdf_path: Path, out_dir: Path, part_name: str | None = None, top_pages: int = 12) -> PartIR:
+def _looks_like_pin_description_text(text: str) -> bool:
+    lower = text.lower()
+    has_pin_header = bool(re.search(r"\b(pin|pad)\s*(name|no\.?|number)?\b", lower))
+    has_function_header = bool(re.search(r"\b(function|description|signal|type|reset|analog|rtc)\b", lower))
+    gpio_hits = len(re.findall(r"\b(?:gpio|io)\s*\d+\b", lower))
+    table_rows = len(re.findall(r"\|", text))
+    return (has_pin_header and has_function_header and gpio_hits >= 2) or (gpio_hits >= 6 and table_rows >= 8)
+
+
+def ingest_pdf(
+    pdf_path: Path,
+    out_dir: Path,
+    part_name: str | None = None,
+    top_pages: int = 12,
+    review_roles: list[str] | None = None,
+) -> PartIR:
+    source_pdf_path = pdf_path
+    review_role_set = set(
+        review_roles
+        or [
+            "pin_assignment",
+            "pin_description",
+            "pinout_diagram",
+            "package_reference",
+            "mechanical_drawing",
+            "land_pattern",
+        ]
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     evidence_dir = out_dir / "evidence"
     evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -136,7 +177,7 @@ def ingest_pdf(pdf_path: Path, out_dir: Path, part_name: str | None = None, top_
         roles, score = classify_page(classifier_text)
         image_name = None
         pdf_name = None
-        if roles:
+        if any(role in review_role_set for role in roles):
             image_name = f"evidence/page-{idx:03d}.png"
             pdf_name = f"evidence/page-{idx:03d}.pdf"
             pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
@@ -144,19 +185,23 @@ def ingest_pdf(pdf_path: Path, out_dir: Path, part_name: str | None = None, top_
             pix.save(image_path)
             one_page = fitz.open()
             one_page.insert_pdf(doc, from_page=idx - 1, to_page=idx - 1)
-            pdf_path = out_dir / pdf_name
-            one_page.save(pdf_path)
+            evidence_pdf_path = out_dir / pdf_name
+            one_page.save(evidence_pdf_path)
             one_page.close()
-            _copy_role_evidence(out_dir, image_path, pdf_path, roles)
+            _copy_role_evidence(out_dir, image_path, evidence_pdf_path, [role for role in roles if role in review_role_set])
         page_indexes.append(PageIndex(idx, text, roles, score, image_name, pdf_name, tables))
     doc.close()
 
     page_indexes.sort(key=lambda item: item.score, reverse=True)
-    selected = [item for item in page_indexes if item.roles][:top_pages]
+    selected = [
+        item
+        for item in page_indexes
+        if any(role in review_role_set for role in item.roles)
+    ][:top_pages]
     evidence_pages = [
         EvidencePage(
             page=item.page,
-            roles=item.roles,
+            roles=[role for role in item.roles if role in review_role_set],
             score=item.score,
             text_excerpt=" ".join((item.text + "\n" + "\n".join(item.tables)).split())[:500],
             image=item.image,
@@ -169,7 +214,7 @@ def ingest_pdf(pdf_path: Path, out_dir: Path, part_name: str | None = None, top_
         encoding="utf-8",
     )
     ir = PartIR(
-        part=DatasheetPart(mpn=part_name or pdf_path.stem, datasheet_file=str(pdf_path)),
+        part=DatasheetPart(mpn=part_name or source_pdf_path.stem, datasheet_file=str(source_pdf_path)),
         evidence_pages=evidence_pages,
     )
     save_ir(ir, out_dir / "part.json")

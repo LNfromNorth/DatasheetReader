@@ -79,12 +79,23 @@ class DatasheetPart:
 
 
 @dataclass
+class SymbolDecision:
+    split_units: bool | None = None
+    strategy: str = "auto"
+    rationale: str = ""
+    source: str = "none"
+    confidence: float = 0.0
+    indicators: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
 class PartIR:
     part: DatasheetPart = field(default_factory=DatasheetPart)
     packages: list[PackageCandidate] = field(default_factory=list)
     pins: list[Pin] = field(default_factory=list)
     evidence_pages: list[EvidencePage] = field(default_factory=list)
     checks: list[CheckResult] = field(default_factory=list)
+    symbol_decision: SymbolDecision = field(default_factory=SymbolDecision)
 
 
 def _from_source(data: dict[str, Any] | None) -> SourceRef:
@@ -125,6 +136,7 @@ def ir_from_dict(data: dict[str, Any]) -> PartIR:
         pins=[pin_from_dict(item) for item in data.get("pins", [])],
         evidence_pages=[EvidencePage(**item) for item in data.get("evidence_pages", [])],
         checks=[CheckResult(**item) for item in data.get("checks", [])],
+        symbol_decision=SymbolDecision(**(data.get("symbol_decision") or {})),
     )
 
 
@@ -135,4 +147,3 @@ def load_ir(path: Path) -> PartIR:
 def save_ir(ir: PartIR, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(ir_to_dict(ir), ensure_ascii=False, indent=2), encoding="utf-8")
-

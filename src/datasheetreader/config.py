@@ -35,6 +35,38 @@ class SymbolLayoutConfig:
     font_size_mm: float = 1.0
     split_units: bool = True
     pin_name_mode: str = "full"
+    mode: str = "auto"
+    ai_decision: bool = True
+    single_unit_pin_limit: int = 64
+    split_pin_threshold: int = 96
+
+
+@dataclass
+class EvidenceConfig:
+    review_roles: list[str] = field(
+        default_factory=lambda: [
+            "pin_assignment",
+            "pin_description",
+            "pinout_diagram",
+            "package_reference",
+            "mechanical_drawing",
+            "land_pattern",
+        ]
+    )
+    ai_context_roles: list[str] = field(
+        default_factory=lambda: [
+            "pin_assignment",
+            "pin_description",
+            "pinout_diagram",
+            "package_reference",
+            "mechanical_drawing",
+            "land_pattern",
+            "ordering",
+            "table_of_contents",
+        ]
+    )
+    top_review_pages: int = 16
+    top_ai_pages: int = 16
 
 
 @dataclass
@@ -44,6 +76,7 @@ class AppConfig:
     kicad_footprint_libraries: list[str] = field(default_factory=list)
     symbol_backend: str = "kipart"
     symbol_layout: SymbolLayoutConfig = field(default_factory=SymbolLayoutConfig)
+    evidence: EvidenceConfig = field(default_factory=EvidenceConfig)
 
     def get_provider(self, name: str | None = None) -> LLMProviderConfig:
         provider_name = name or self.llm_provider
@@ -95,12 +128,14 @@ def app_config_from_dict(data: dict[str, Any]) -> AppConfig:
     if not providers:
         providers = default_config().llm_providers
     layout_data = data.get("symbol_layout") or {}
+    evidence_data = data.get("evidence") or {}
     return AppConfig(
         llm_provider=data.get("llm_provider", data.get("provider", "deepseek")),
         llm_providers=providers,
         kicad_footprint_libraries=list(data.get("kicad_footprint_libraries") or []),
         symbol_backend=data.get("symbol_backend", "kipart"),
         symbol_layout=SymbolLayoutConfig(**layout_data),
+        evidence=EvidenceConfig(**evidence_data),
     )
 
 
@@ -129,5 +164,15 @@ def app_config_to_dict(config: AppConfig) -> dict[str, Any]:
             "font_size_mm": config.symbol_layout.font_size_mm,
             "split_units": config.symbol_layout.split_units,
             "pin_name_mode": config.symbol_layout.pin_name_mode,
+            "mode": config.symbol_layout.mode,
+            "ai_decision": config.symbol_layout.ai_decision,
+            "single_unit_pin_limit": config.symbol_layout.single_unit_pin_limit,
+            "split_pin_threshold": config.symbol_layout.split_pin_threshold,
+        },
+        "evidence": {
+            "review_roles": config.evidence.review_roles,
+            "ai_context_roles": config.evidence.ai_context_roles,
+            "top_review_pages": config.evidence.top_review_pages,
+            "top_ai_pages": config.evidence.top_ai_pages,
         },
     }

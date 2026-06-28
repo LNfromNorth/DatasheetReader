@@ -9,7 +9,7 @@ import re
 from .config import LLMProviderConfig
 from .extraction import dedupe_pins, write_pins_csv
 from .llm import LLMError, make_llm_client, parse_json_content
-from .models import PackageCandidate, Pin, SourceRef, load_ir, save_ir
+from .models import EvidencePage, PackageCandidate, Pin, SourceRef, SymbolDecision, load_ir, save_ir
 from .symbol_policy import infer_pin_type, infer_unit_and_side
 
 
@@ -74,9 +74,11 @@ def extract_with_llm(
     api_key: str | None = None,
     max_pages: int = 12,
     max_chars: int = 45000,
+    context_roles: list[str] | None = None,
+    review_roles: list[str] | None = None,
 ) -> dict[str, Any]:
     ir = load_ir(work_dir / "part.json")
-    pages = _load_relevant_pages(work_dir, max_pages=max_pages, max_chars=max_chars)
+    pages = _load_relevant_pages(work_dir, max_pages=max_pages, max_chars=max_chars, context_roles=context_roles)
     if not pages:
         raise LLMError("No page-index.jsonl content is available. Run ingest before LLM extraction.")
     client = make_llm_client(config, api_key=api_key)
@@ -96,18 +98,29 @@ def extract_with_llm(
     ir.pins = dedupe_pins([pin for pin in pins if pin.number and pin.name])
     packages = [_package_from_llm(item) for item in result.get("packages", []) if isinstance(item, dict)]
     ir.packages = [package for package in packages if package.package_family or package.pin_count]
+    _apply_llm_review_pages(ir, work_dir, result, review_roles=review_roles)
+    _apply_llm_symbol_decision(ir, result)
     save_ir(ir, work_dir / "part.json")
     write_pins_csv(ir.pins, work_dir / "pins.csv")
     return result
 
 
-def _load_relevant_pages(work_dir: Path, max_pages: int, max_chars: int) -> list[dict[str, Any]]:
+def _load_relevant_pages(
+    work_dir: Path,
+    max_pages: int,
+    max_chars: int,
+    context_roles: list[str] | None = None,
+) -> list[dict[str, Any]]:
     index_path = work_dir / "page-index.jsonl"
     if not index_path.exists():
         return []
     records = [json.loads(line) for line in index_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     records.sort(key=lambda item: item.get("score", 0.0), reverse=True)
-    chosen = [item for item in records if item.get("roles")][:max_pages]
+    context_role_set = set(context_roles or [])
+    if context_role_set:
+        chosen = [item for item in records if context_role_set.intersection(item.get("roles") or [])][:max_pages]
+    else:
+        chosen = [item for item in records if item.get("roles")][:max_pages]
     if not chosen:
         chosen = records[:max_pages]
     pages: list[dict[str, Any]] = []
@@ -135,6 +148,100 @@ def _load_relevant_pages(work_dir: Path, max_pages: int, max_chars: int) -> list
         if budget <= 0:
             break
     return pages
+
+
+def _apply_llm_review_pages(
+    ir,
+    work_dir: Path,
+    result: dict[str, Any],
+    review_roles: list[str] | None = None,
+) -> None:
+    items = result.get("review_pages") or result.get("evidence_pages") or []
+    if not isinstance(items, list):
+        return
+    review_role_set = set(
+        review_roles
+        or [
+            "pin_assignment",
+            "pin_description",
+            "pinout_diagram",
+            "package_reference",
+            "mechanical_drawing",
+            "land_pattern",
+        ]
+    )
+    index_by_page = _page_index_by_page(work_dir)
+    pages: list[EvidencePage] = []
+    seen: set[int] = set()
+    for item in items:
+        if not isinstance(item, dict) or item.get("include_for_review") is False:
+            continue
+        page = _optional_int(item.get("page"))
+        if page is None or page in seen:
+            continue
+        roles = [str(role) for role in item.get("roles", []) if str(role) in review_role_set]
+        if not roles:
+            continue
+        indexed = index_by_page.get(page, {})
+        pages.append(
+            EvidencePage(
+                page=page,
+                roles=roles,
+                score=_clamp_float(item.get("confidence"), default=float(indexed.get("score", 0.7) or 0.7)),
+                text_excerpt=str(item.get("rationale") or indexed.get("text", ""))[:500],
+                image=indexed.get("image"),
+                pdf=indexed.get("pdf"),
+            )
+        )
+        seen.add(page)
+    if pages:
+        ir.evidence_pages = sorted(pages, key=lambda page: page.page)
+
+
+def _apply_llm_symbol_decision(ir, result: dict[str, Any]) -> None:
+    symbol = result.get("symbol_decision") or result.get("symbol") or {}
+    if not isinstance(symbol, dict):
+        return
+    split = symbol.get("split_units")
+    if split is not None:
+        split = bool(split)
+    ir.symbol_decision = SymbolDecision(
+        split_units=split,
+        strategy=str(symbol.get("strategy") or ("functional_units" if split else "single_unit")),
+        rationale=str(symbol.get("rationale") or ""),
+        source="ai",
+        confidence=_clamp_float(symbol.get("confidence"), default=0.75),
+        indicators=dict(symbol.get("indicators") or {}),
+    )
+    assignments = symbol.get("unit_assignments") or []
+    pin_by_number = {pin.number: pin for pin in ir.pins}
+    if isinstance(assignments, list):
+        for assignment in assignments:
+            if not isinstance(assignment, dict):
+                continue
+            unit = str(assignment.get("unit") or "").strip()
+            pins = assignment.get("pins") or []
+            if not unit or not isinstance(pins, list):
+                continue
+            for pin_number in pins:
+                pin = pin_by_number.get(str(pin_number))
+                if pin:
+                    pin.unit = unit
+
+
+def _page_index_by_page(work_dir: Path) -> dict[int, dict[str, Any]]:
+    index_path = work_dir / "page-index.jsonl"
+    if not index_path.exists():
+        return {}
+    by_page: dict[int, dict[str, Any]] = {}
+    for line in index_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        item = json.loads(line)
+        page = _optional_int(item.get("page"))
+        if page is not None:
+            by_page[page] = item
+    return by_page
 
 
 def _pin_from_llm(item: dict[str, Any]) -> Pin:
@@ -250,6 +357,27 @@ def _user_prompt(part_name: str, pages: list[dict[str, Any]]) -> str:
                 "confidence": 0.9,
             }
         ],
+        "review_pages": [
+            {
+                "page": 3,
+                "roles": ["pin_assignment", "pin_description"],
+                "include_for_review": True,
+                "rationale": "Contains the canonical pin definition table.",
+                "confidence": 0.9,
+            }
+        ],
+        "symbol_decision": {
+            "split_units": False,
+            "strategy": "single_unit",
+            "rationale": "48 pins are readable in one symbol; splitting would make schematic use less direct.",
+            "confidence": 0.85,
+            "indicators": {
+                "pin_count": 48,
+                "functional_groups": ["power", "gpio", "boot", "analog"],
+                "largest_side_pin_count": 24,
+            },
+            "unit_assignments": [],
+        },
         "pins": [
             {
                 "number": "1",
@@ -274,6 +402,14 @@ def _user_prompt(part_name: str, pages: list[dict[str, Any]]) -> str:
         "GPIO/bus pins grouped by port on left, outputs on right, NC in NC.\n"
         "For MCU alternate functions, keep the physical pin name in name/display_name and put "
         "alternate functions in functions/description.\n"
+        "Also decide the symbol structure. Prefer one unit for roughly <=64 pins when it remains "
+        "readable, especially MCU/WiFi SoC parts like ESP32 where one symbol is useful in schematics. "
+        "Split only when pin count is large, side density becomes hard to read, or the datasheet has "
+        "strong independent functional blocks that are better represented as units. Include rationale "
+        "and indicators such as pin_count, largest_side_pin_count, and functional_groups.\n"
+        "Select review_pages for human audit. Include only pages with pin assignment, pin description, "
+        "pinout/package reference, mechanical drawing, or land pattern. Do not include table of contents "
+        "or ordering-only pages in review_pages, though you may use them as context.\n"
         "Return JSON exactly matching this example shape, with all extracted pins:\n"
         f"{json.dumps(schema, ensure_ascii=False)}\n\n"
         "DATASHEET PAGES:\n"

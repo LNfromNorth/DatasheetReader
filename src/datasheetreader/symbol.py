@@ -20,6 +20,7 @@ def write_kipart_csv_with_options(
     path: Path,
     footprint: str = "",
     pin_name_mode: str = "full",
+    split_units: bool = True,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="") as handle:
@@ -39,7 +40,7 @@ def write_kipart_csv_with_options(
                     _pin_label(pin, pin_name_mode),
                     pin.electrical_type,
                     pin.side,
-                    pin.unit,
+                    pin.unit if split_units else "Unit",
                     pin.style,
                     "Y" if pin.hidden else "",
                 ]
@@ -62,7 +63,13 @@ def generate_symbol(
     warnings: list[str] = []
     kipart_csv = work_dir / "pins.kipart.csv"
     layout = layout or SymbolLayoutConfig()
-    write_kipart_csv_with_options(ir, kipart_csv, footprint=footprint, pin_name_mode=layout.pin_name_mode)
+    write_kipart_csv_with_options(
+        ir,
+        kipart_csv,
+        footprint=footprint,
+        pin_name_mode=layout.pin_name_mode,
+        split_units=layout.split_units,
+    )
     if not run_kipart:
         write_kicad_symbol(ir, work_dir / "symbol.kicad_sym", footprint=footprint, layout=layout)
         return warnings

@@ -32,6 +32,32 @@
     "max_pins_per_side": 32,
     "font_size_mm": 1.0,
     "split_units": true,
-    "pin_name_mode": "full"
+    "pin_name_mode": "full",
+    "mode": "auto",
+    "ai_decision": true,
+    "single_unit_pin_limit": 64,
+    "split_pin_threshold": 96
+  },
+  "evidence": {
+    "review_roles": [
+      "pin_assignment",
+      "pin_description",
+      "pinout_diagram",
+      "package_reference",
+      "mechanical_drawing",
+      "land_pattern"
+    ],
+    "ai_context_roles": [
+      "pin_assignment",
+      "pin_description",
+      "pinout_diagram",
+      "package_reference",
+      "mechanical_drawing",
+      "land_pattern",
+      "ordering",
+      "table_of_contents"
+    ],
+    "top_review_pages": 16,
+    "top_ai_pages": 16
   }
 }
