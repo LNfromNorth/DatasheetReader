@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import json
+import unittest
+
+from datasheetreader.extraction import extract_pin_rows
+from datasheetreader.footprint import match_footprints
+from datasheetreader.models import DatasheetPart, PartIR, Pin, PackageCandidate, save_ir
+from datasheetreader.symbol import write_kipart_csv
+
+
+class ExtractionTests(unittest.TestCase):
+    def test_extract_pin_rows_from_simple_text(self) -> None:
+        text = """
+        Pin Name Description
+        1 VDD Main supply
+        2 PA0 GPIO input output
+        3 GND Ground
+        """
+        pins = extract_pin_rows(text, page=4)
+        self.assertEqual([pin.number for pin in pins], ["1", "2", "3"])
+        self.assertEqual(pins[0].electrical_type, "power_in")
+        self.assertEqual(pins[1].electrical_type, "bidirectional")
+        self.assertEqual(pins[1].source.page, 4)
+
+
+class SymbolTests(unittest.TestCase):
+    def test_write_kipart_csv(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pins.kipart.csv"
+            ir = PartIR(
+                part=DatasheetPart(mpn="TEST123", datasheet_file="test.pdf"),
+                pins=[Pin(number="1", name="VDD", electrical_type="power_in", unit="Power", side="top")],
+            )
+            write_kipart_csv(ir, path, footprint="Package_SO:SOIC-8_3.9x4.9mm_P1.27mm")
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("TEST123", text)
+            self.assertIn("Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", text)
+            self.assertIn("VDD", text)
+
+
+class FootprintTests(unittest.TestCase):
+    def test_match_footprints_by_metadata(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            lib = root / "Package_SO.pretty"
+            lib.mkdir(parents=True)
+            (lib / "SOIC-8_3.9x4.9mm_P1.27mm.kicad_mod").write_text(
+                """
+                (footprint "SOIC-8_3.9x4.9mm_P1.27mm"
+                  (pad "1" smd rect)
+                  (pad "2" smd rect)
+                  (pad "3" smd rect)
+                  (pad "4" smd rect)
+                  (pad "5" smd rect)
+                  (pad "6" smd rect)
+                  (pad "7" smd rect)
+                  (pad "8" smd rect))
+                """,
+                encoding="utf-8",
+            )
+            ir = PartIR(
+                part=DatasheetPart(mpn="TEST_SOIC"),
+                pins=[Pin(number=str(i), name=f"P{i}") for i in range(1, 9)],
+                packages=[
+                    PackageCandidate(
+                        package_family="SOIC",
+                        pin_count=8,
+                        pitch_mm=1.27,
+                        body_size_mm=[3.9, 4.9],
+                    )
+                ],
+            )
+            save_ir(ir, work / "part.json")
+            candidates = match_footprints(work, root)
+            self.assertEqual(candidates[0]["footprint"], "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm")
+            self.assertGreater(candidates[0]["score"], 0.9)
+            self.assertTrue(json.loads((work / "footprint_candidates.json").read_text(encoding="utf-8")))
+
+
+if __name__ == "__main__":
+    unittest.main()
+

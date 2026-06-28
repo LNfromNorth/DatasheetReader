@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable
+
+import json
+import re
+
+from .models import CheckResult, DatasheetPart, EvidencePage, PartIR, save_ir
+
+
+PIN_KEYWORDS = {
+    "pin",
+    "pinout",
+    "pin configuration",
+    "pin assignment",
+    "terminal",
+    "ball",
+    "signal",
+    "function",
+    "description",
+}
+PACKAGE_KEYWORDS = {
+    "package",
+    "mechanical",
+    "dimension",
+    "outline",
+    "land pattern",
+    "recommended footprint",
+    "solder",
+    "thermal",
+    "exposed pad",
+    "courtyard",
+    "pitch",
+}
+ORDERING_KEYWORDS = {
+    "ordering information",
+    "package code",
+    "part number",
+    "device summary",
+    "available in",
+}
+
+
+@dataclass
+class PageIndex:
+    page: int
+    text: str
+    roles: list[str]
+    score: float
+    image: str | None = None
+    pdf: str | None = None
+
+
+def _fitz_module():
+    try:
+        import fitz  # type: ignore
+    except Exception:
+        return None
+    return fitz
+
+
+def _score(text: str, keywords: Iterable[str]) -> float:
+    lower = text.lower()
+    hits = sum(1 for keyword in keywords if keyword in lower)
+    return min(1.0, hits / 4.0)
+
+
+def classify_page(text: str) -> tuple[list[str], float]:
+    role_scores = {
+        "pin_table": _score(text, PIN_KEYWORDS),
+        "mechanical_drawing": _score(text, PACKAGE_KEYWORDS),
+        "ordering": _score(text, ORDERING_KEYWORDS),
+    }
+    roles = [role for role, score in role_scores.items() if score >= 0.25]
+    if re.search(r"\b(pin|no\.?|terminal)\b.{0,30}\b(name|signal|function|description)\b", text, re.I | re.S):
+        if "pin_table" not in roles:
+            roles.append("pin_table")
+        role_scores["pin_table"] = max(role_scores["pin_table"], 0.75)
+    score = max(role_scores.values(), default=0.0)
+    return roles, round(score, 3)
+
+
+def ingest_pdf(pdf_path: Path, out_dir: Path, part_name: str | None = None, top_pages: int = 12) -> PartIR:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    evidence_dir = out_dir / "evidence"
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    page_indexes: list[PageIndex] = []
+    fitz = _fitz_module()
+    if fitz is None:
+        ir = PartIR(part=DatasheetPart(mpn=part_name or pdf_path.stem, datasheet_file=str(pdf_path)))
+        ir.checks.append(
+            CheckResult(
+                "WARN",
+                "PyMuPDF is not installed; PDF pages were not indexed.",
+                {"dependency": "PyMuPDF"},
+            )
+        )
+        save_ir(ir, out_dir / "part.json")
+        return ir
+
+    doc = fitz.open(pdf_path)
+    for idx, page in enumerate(doc, start=1):
+        text = page.get_text("text") or ""
+        roles, score = classify_page(text)
+        image_name = None
+        pdf_name = None
+        if roles:
+            image_name = f"evidence/page-{idx:03d}.png"
+            pdf_name = f"evidence/page-{idx:03d}.pdf"
+            pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+            pix.save(out_dir / image_name)
+            one_page = fitz.open()
+            one_page.insert_pdf(doc, from_page=idx - 1, to_page=idx - 1)
+            one_page.save(out_dir / pdf_name)
+            one_page.close()
+        page_indexes.append(PageIndex(idx, text, roles, score, image_name, pdf_name))
+    doc.close()
+
+    page_indexes.sort(key=lambda item: item.score, reverse=True)
+    selected = [item for item in page_indexes if item.roles][:top_pages]
+    evidence_pages = [
+        EvidencePage(
+            page=item.page,
+            roles=item.roles,
+            score=item.score,
+            text_excerpt=" ".join(item.text.split())[:500],
+            image=item.image,
+            pdf=item.pdf,
+        )
+        for item in selected
+    ]
+    (out_dir / "page-index.jsonl").write_text(
+        "\n".join(json.dumps(item.__dict__, ensure_ascii=False) for item in page_indexes) + "\n",
+        encoding="utf-8",
+    )
+    ir = PartIR(
+        part=DatasheetPart(mpn=part_name or pdf_path.stem, datasheet_file=str(pdf_path)),
+        evidence_pages=evidence_pages,
+    )
+    save_ir(ir, out_dir / "part.json")
+    return ir
