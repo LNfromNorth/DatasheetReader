@@ -6,6 +6,28 @@ Some datasheets describe a family instead of one concrete component. STM32 famil
 
 The flow follows the same two-stage shape shown in `docs/librizer.log`.
 
+### One-click script
+
+Use the project script for the standard flow:
+
+```bash
+./run_datasheet.sh ~/download/stm32xxx.pdf STM32F405xx LQFP-64 64
+```
+
+Equivalent environment-variable form:
+
+```bash
+TARGET_PART=STM32F405xx TARGET_PACKAGE=LQFP-64 TARGET_PIN_COUNT=64 \
+  ./run_datasheet.sh ~/download/stm32xxx.pdf
+```
+
+When an LLM API key is configured, the script first writes a target preview to
+`output/<part>__targets/`, chooses the requested target, then generates
+`output/<part>-<package>/`. If no target is requested, it selects the highest
+confidence candidate and prints the selected part/package/pin count.
+
+### Manual commands
+
 1. Preview targets:
 
    ```bash

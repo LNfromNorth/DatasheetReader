@@ -1,8 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+usage() {
+  cat >&2 <<'USAGE'
+Usage:
+  ./run_datasheet.sh path/to/datasheet.pdf [part_name] [package] [pin_count]
+
+Environment overrides:
+  TARGET_PART        Selected part/device variant. Defaults to [part_name] or PDF stem.
+  TARGET_PACKAGE     Selected package, e.g. LQFP-64.
+  TARGET_PIN_COUNT   Selected pin count, e.g. 64.
+  DATASHEETREADER_CONFIG  Config path. Defaults to datasheetreader.config.json.
+  DATASHEETREADER_PYTHON  Python executable. Defaults to .venv/bin/python or python3.
+  DEEPSEEK_MODEL     Optional model override passed to the CLI.
+  DEEPSEEK_BASE_URL  Optional DeepSeek-compatible base URL override.
+
+The script runs the multi-target flow when an LLM API key is configured:
+  1. identify targets into output/<part>__targets/
+  2. choose the requested target, or the first target if none was requested
+  3. generate output/<part>-<package-or-pin-count>/ for that selected target
+USAGE
+}
+
 if [[ $# -lt 1 ]]; then
-  echo "Usage: ./run_datasheet.sh path/to/datasheet.pdf [part_name]" >&2
+  usage
   exit 64
 fi
 
@@ -34,19 +55,25 @@ if [[ -z "$PYTHON_BIN" ]]; then
   fi
 fi
 
-if [[ $# -ge 2 ]]; then
-  PART_NAME="$2"
-else
-  PDF_FILE="$(basename "$PDF_PATH")"
-  PART_NAME="${PDF_FILE%.*}"
-fi
+PDF_FILE="$(basename "$PDF_PATH")"
+DEFAULT_PART="${PDF_FILE%.*}"
+REQUESTED_PART="${TARGET_PART:-${2:-$DEFAULT_PART}}"
+REQUESTED_PACKAGE="${TARGET_PACKAGE:-${3:-}}"
+REQUESTED_PIN_COUNT="${TARGET_PIN_COUNT:-${4:-}}"
 
-PART_NAME="$(printf '%s' "$PART_NAME" | tr -cs 'A-Za-z0-9._+-' '_' | sed 's/^_*//; s/_*$//')"
-if [[ -z "$PART_NAME" ]]; then
-  PART_NAME="datasheet"
-fi
+sanitize() {
+  "$PYTHON_BIN" - "$1" <<'PY'
+import re
+import sys
 
-OUT_DIR="output/$PART_NAME"
+text = sys.argv[1]
+safe = re.sub(r"[^A-Za-z0-9._+-]+", "_", text).strip("_")
+print(safe or "datasheet")
+PY
+}
+
+SAFE_PART="$(sanitize "$REQUESTED_PART")"
+PREVIEW_DIR="output/${SAFE_PART}__targets"
 
 USE_LLM="$("$PYTHON_BIN" - "$CONFIG_PATH" <<'PY'
 from pathlib import Path
@@ -60,19 +87,126 @@ PY
 )"
 
 LLM_ARGS=()
+TARGET_DISCOVERY_ARGS=()
 if [[ -n "$USE_LLM" ]]; then
   LLM_ARGS=(--use-llm)
   if [[ -n "${DEEPSEEK_MODEL:-}" ]]; then
     LLM_ARGS+=(--deepseek-model "$DEEPSEEK_MODEL")
+    TARGET_DISCOVERY_ARGS+=(--deepseek-model "$DEEPSEEK_MODEL")
+  fi
+  if [[ -n "${DEEPSEEK_BASE_URL:-}" ]]; then
+    LLM_ARGS+=(--deepseek-base-url "$DEEPSEEK_BASE_URL")
+    TARGET_DISCOVERY_ARGS+=(--deepseek-base-url "$DEEPSEEK_BASE_URL")
   fi
 else
-  echo "WARN no configured LLM API key found; using local PDF table extraction only" >&2
+  echo "WARN no configured LLM API key found; using local single-target PDF table extraction only" >&2
 fi
 
+TARGET_ARGS=()
+SELECTED_PART="$REQUESTED_PART"
+SELECTED_PACKAGE="$REQUESTED_PACKAGE"
+SELECTED_PIN_COUNT="$REQUESTED_PIN_COUNT"
+
+if [[ -n "$USE_LLM" ]]; then
+  echo "[1/2] Identifying selectable datasheet targets..." >&2
+  TARGETS_JSON="$("$PYTHON_BIN" -m datasheetreader targets "$PDF_PATH" \
+    --config "$CONFIG_PATH" \
+    --part "$REQUESTED_PART" \
+    --out "$PREVIEW_DIR" \
+    "${TARGET_DISCOVERY_ARGS[@]}")"
+
+  SELECTED_JSON="$("$PYTHON_BIN" - "$TARGETS_JSON" "$REQUESTED_PART" "$REQUESTED_PACKAGE" "$REQUESTED_PIN_COUNT" <<'PY'
+import json
+import sys
+
+targets = json.loads(sys.argv[1] or "[]")
+requested_part = sys.argv[2].strip().lower()
+requested_package = sys.argv[3].strip().lower()
+requested_pin_count = sys.argv[4].strip()
+
+def norm(value):
+    return str(value or "").strip().lower()
+
+def score(target):
+    value = 0
+    if requested_part and requested_part in norm(target.get("part_number")):
+        value += 4
+    if requested_package:
+        package_text = " ".join([
+            norm(target.get("package")),
+            norm(target.get("package_family")),
+            norm(target.get("package_code")),
+        ])
+        if requested_package in package_text:
+            value += 4
+    if requested_pin_count and str(target.get("pin_count") or "") == requested_pin_count:
+        value += 3
+    value += float(target.get("confidence") or 0.0)
+    return value
+
+if targets:
+    selected = max(targets, key=score)
+else:
+    selected = {
+        "part_number": sys.argv[2],
+        "package": sys.argv[3],
+        "pin_count": int(sys.argv[4]) if sys.argv[4].isdigit() else None,
+    }
+
+print(json.dumps(selected, ensure_ascii=False))
+PY
+)"
+
+  SELECTED_PART="$("$PYTHON_BIN" - "$SELECTED_JSON" "$REQUESTED_PART" <<'PY'
+import json
+import sys
+target = json.loads(sys.argv[1])
+print(target.get("part_number") or sys.argv[2])
+PY
+)"
+  SELECTED_PACKAGE="$("$PYTHON_BIN" - "$SELECTED_JSON" "$REQUESTED_PACKAGE" <<'PY'
+import json
+import sys
+target = json.loads(sys.argv[1])
+print(target.get("package") or target.get("package_code") or sys.argv[2])
+PY
+)"
+  SELECTED_PIN_COUNT="$("$PYTHON_BIN" - "$SELECTED_JSON" "$REQUESTED_PIN_COUNT" <<'PY'
+import json
+import sys
+target = json.loads(sys.argv[1])
+print(target.get("pin_count") or sys.argv[2])
+PY
+)"
+
+  echo "Targets preview: $PREVIEW_DIR/targets.json" >&2
+  echo "Selected target: part='${SELECTED_PART}' package='${SELECTED_PACKAGE:-<none>}' pin_count='${SELECTED_PIN_COUNT:-<none>}'" >&2
+fi
+
+if [[ -n "$SELECTED_PART" ]]; then
+  TARGET_ARGS+=(--target "$SELECTED_PART")
+fi
+if [[ -n "$SELECTED_PACKAGE" ]]; then
+  TARGET_ARGS+=(--package "$SELECTED_PACKAGE")
+fi
+if [[ -n "$SELECTED_PIN_COUNT" ]]; then
+  TARGET_ARGS+=(--pin-count "$SELECTED_PIN_COUNT")
+fi
+
+OUT_LABEL="$SELECTED_PART"
+if [[ -n "$SELECTED_PACKAGE" ]]; then
+  OUT_LABEL="${OUT_LABEL}-${SELECTED_PACKAGE}"
+elif [[ -n "$SELECTED_PIN_COUNT" ]]; then
+  OUT_LABEL="${OUT_LABEL}-${SELECTED_PIN_COUNT}pin"
+fi
+OUT_DIR="output/$(sanitize "$OUT_LABEL")"
+
+echo "[2/2] Generating KiCad library bundle..." >&2
 "$PYTHON_BIN" -m datasheetreader run "$PDF_PATH" \
   --config "$CONFIG_PATH" \
-  --part "$PART_NAME" \
+  --part "$SELECTED_PART" \
   --out "$OUT_DIR" \
+  "${TARGET_ARGS[@]}" \
   "${LLM_ARGS[@]}"
 
 echo "Generated bundle: $OUT_DIR"
