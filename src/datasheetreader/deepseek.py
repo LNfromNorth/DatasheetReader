@@ -79,6 +79,16 @@ class DeepSeekClient:
                 data = json.loads(raw)
                 content = data["choices"][0]["message"]["content"]
                 return parse_json_content(content)
+            except urllib.error.HTTPError as exc:
+                last_error = exc
+                if exc.code in {401, 403}:
+                    raise DeepSeekError(
+                        f"DeepSeek authorization failed with HTTP {exc.code}. "
+                        "Check that DEEPSEEK_API_KEY is valid and belongs to DeepSeek."
+                    ) from exc
+                if attempt < self.config.max_retries:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
             except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError) as exc:
                 last_error = exc
                 if attempt < self.config.max_retries:

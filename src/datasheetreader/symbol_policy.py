@@ -30,6 +30,26 @@ def infer_pin_type(name: str, description: str = "") -> tuple[str, list[str]]:
     return "unspecified", ["electrical type could not be inferred"]
 
 
+def normalize_datasheet_pin_type(raw_type: str) -> tuple[str, list[str]]:
+    normalized = raw_type.upper().replace(" ", "").replace("_", "")
+    warnings: list[str] = []
+    if not normalized:
+        return "unspecified", ["missing datasheet pin type"]
+    if normalized in {"G", "AG", "P", "AP"}:
+        return "power_in", []
+    if "I/O" in normalized or "AIO" in normalized or normalized in {"IO", "IOPU", "IOPD"}:
+        return "bidirectional", []
+    if normalized.startswith("AI"):
+        return "input", ["analog input type mapped to KiCad input"]
+    if normalized.startswith("AO"):
+        return "output", ["analog output type mapped to KiCad output"]
+    if normalized.startswith("I"):
+        return "input", []
+    if normalized.startswith("O"):
+        return "output", []
+    return "unspecified", [f"unmapped datasheet pin type: {raw_type}"]
+
+
 def infer_unit_and_side(name: str, electrical_type: str) -> tuple[str, str]:
     upper = name.upper()
     if electrical_type == "power_in" or upper in {"EP", "PAD"}:
@@ -44,4 +64,3 @@ def infer_unit_and_side(name: str, electrical_type: str) -> tuple[str, str]:
     if electrical_type == "no_connect":
         return "NC", "left"
     return "Main", "left"
-

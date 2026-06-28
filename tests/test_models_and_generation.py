@@ -6,7 +6,8 @@ import json
 import unittest
 
 from datasheetreader.deepseek import normalize_electrical_type, parse_json_content
-from datasheetreader.extraction import extract_pin_rows
+from datasheetreader.extraction import extract_pin_rows, extract_pin_rows_from_tables
+from datasheetreader.kicad_symbol_writer import write_kicad_symbol
 from datasheetreader.footprint import match_footprints
 from datasheetreader.models import DatasheetPart, PartIR, Pin, PackageCandidate, save_ir
 from datasheetreader.symbol import write_kipart_csv
@@ -26,6 +27,19 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual(pins[1].electrical_type, "bidirectional")
         self.assertEqual(pins[1].source.page, 4)
 
+    def test_extract_assignment_table_with_two_column_groups(self) -> None:
+        table = """
+        Name | Pin No. | Type |  | Name | Pin No. | Type
+        GND | 1 | G |  | AVDDH | 21 | AP
+        P3MDIAP | 2 | AI/O |  | P4MDIAP | 22 | AI/O
+        P3MDIAN | 3 | AI/O |  | P4MDIAN | 23 | AI/O
+        """
+        pins = extract_pin_rows_from_tables([table], page=18)
+        self.assertEqual([pin.number for pin in pins], ["1", "21", "2", "22", "3", "23"])
+        self.assertEqual(pins[0].electrical_type, "power_in")
+        self.assertEqual(pins[1].electrical_type, "power_in")
+        self.assertEqual(pins[3].electrical_type, "bidirectional")
+
 
 class SymbolTests(unittest.TestCase):
     def test_write_kipart_csv(self) -> None:
@@ -40,6 +54,22 @@ class SymbolTests(unittest.TestCase):
             self.assertIn("TEST123", text)
             self.assertIn("Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", text)
             self.assertIn("VDD", text)
+
+    def test_internal_symbol_writer_outputs_kicad_sym(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "symbol.kicad_sym"
+            ir = PartIR(
+                part=DatasheetPart(mpn="TEST123", datasheet_file="test.pdf"),
+                pins=[
+                    Pin(number="1", name="VDD", electrical_type="power_in", unit="Power", side="top"),
+                    Pin(number="2", name="GND", electrical_type="power_in", unit="Power", side="bottom"),
+                ],
+            )
+            write_kicad_symbol(ir, path)
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("(kicad_symbol_lib", text)
+            self.assertIn('(symbol "TEST123"', text)
+            self.assertIn('(number "1"', text)
 
 
 class FootprintTests(unittest.TestCase):

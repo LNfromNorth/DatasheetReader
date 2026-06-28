@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 import csv
+import sys
 import shutil
 import subprocess
 
+from .kicad_symbol_writer import write_kicad_symbol
 from .models import PartIR, load_ir
 
 
@@ -47,10 +49,12 @@ def generate_symbol(work_dir: Path, footprint: str = "", run_kipart: bool = True
     kipart_csv = work_dir / "pins.kipart.csv"
     write_kipart_csv(ir, kipart_csv, footprint=footprint)
     if not run_kipart:
+        write_kicad_symbol(ir, work_dir / "symbol.kicad_sym", footprint=footprint)
         return warnings
-    kipart = shutil.which("kipart")
+    kipart = _find_kipart()
     if kipart is None:
-        return ["KiPart is not installed; wrote pins.kipart.csv but skipped .kicad_sym generation."]
+        write_kicad_symbol(ir, work_dir / "symbol.kicad_sym", footprint=footprint)
+        return ["KiPart is not installed; wrote symbol.kicad_sym with the internal fallback writer."]
     output = work_dir / "symbol.kicad_sym"
     result = subprocess.run(
         [kipart, str(kipart_csv), "-o", str(output), "-w"],
@@ -61,5 +65,16 @@ def generate_symbol(work_dir: Path, footprint: str = "", run_kipart: bool = True
     )
     if result.returncode != 0:
         warnings.append(f"KiPart failed: {result.stderr.strip() or result.stdout.strip()}")
+        write_kicad_symbol(ir, output, footprint=footprint)
+        warnings.append("Wrote symbol.kicad_sym with the internal fallback writer.")
     return warnings
 
+
+def _find_kipart() -> str | None:
+    kipart = shutil.which("kipart")
+    if kipart:
+        return kipart
+    candidate = Path(sys.executable).parent / "kipart"
+    if candidate.exists():
+        return str(candidate)
+    return None

@@ -3,9 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 import argparse
 import json
+import sys
 
 from .bundle import copy_bundle
-from .deepseek import DeepSeekConfig, extract_with_deepseek
+from .deepseek import DeepSeekConfig, DeepSeekError, extract_with_deepseek
 from .extraction import extract
 from .footprint import match_footprints
 from .models import PartIR, DatasheetPart, save_ir
@@ -91,17 +92,7 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "extract":
         _ensure_part_json(Path(args.work_dir))
         if args.use_deepseek:
-            config = DeepSeekConfig.from_env(
-                api_key=args.deepseek_api_key,
-                model=args.deepseek_model,
-                base_url=args.deepseek_base_url,
-            )
-            extract_with_deepseek(
-                Path(args.work_dir),
-                config,
-                max_pages=args.llm_pages,
-                max_chars=args.llm_chars,
-            )
+            _run_deepseek_extract(args, Path(args.work_dir))
         else:
             extract(Path(args.work_dir))
     elif args.command == "generate-symbol":
@@ -118,17 +109,7 @@ def main(argv: list[str] | None = None) -> None:
         work_dir = Path(args.out)
         ingest_pdf(Path(args.pdf), work_dir, part_name=args.part, top_pages=args.top_pages)
         if args.use_deepseek:
-            config = DeepSeekConfig.from_env(
-                api_key=args.deepseek_api_key,
-                model=args.deepseek_model,
-                base_url=args.deepseek_base_url,
-            )
-            extract_with_deepseek(
-                work_dir,
-                config,
-                max_pages=args.llm_pages,
-                max_chars=args.llm_chars,
-            )
+            _run_deepseek_extract(args, work_dir)
         else:
             extract(work_dir)
         warnings = generate_symbol(work_dir, footprint=args.footprint, run_kipart=not args.no_kipart)
@@ -144,3 +125,21 @@ def _ensure_part_json(work_dir: Path) -> None:
     if not path.exists():
         work_dir.mkdir(parents=True, exist_ok=True)
         save_ir(PartIR(part=DatasheetPart(mpn=work_dir.name)), path)
+
+
+def _run_deepseek_extract(args: argparse.Namespace, work_dir: Path) -> None:
+    try:
+        config = DeepSeekConfig.from_env(
+            api_key=args.deepseek_api_key,
+            model=args.deepseek_model,
+            base_url=args.deepseek_base_url,
+        )
+        extract_with_deepseek(
+            work_dir,
+            config,
+            max_pages=args.llm_pages,
+            max_chars=args.llm_chars,
+        )
+    except DeepSeekError as exc:
+        print(f"ERROR {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
