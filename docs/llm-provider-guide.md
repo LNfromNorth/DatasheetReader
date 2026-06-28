@@ -26,6 +26,7 @@ src/datasheetreader/llm/          ← LLM 集成层 (provider-agnostic)
 **文件**: `src/datasheetreader/llm/providers/deepseek.py`
 
 **导出函数**:
+- `identify_targets_with_llm(work_dir, config, ...)` — 多 part/package 目标识别
 - `extract_with_llm(work_dir, config, ...)` — 引脚/封装提取
 - `filter_review_pages_with_llm(work_dir, config, ...)` — 页面筛选
 - `normalize_electrical_type(value)` — 电气类型规范化
@@ -94,6 +95,17 @@ def filter_review_pages_with_llm(
 ) -> list[int]:
     """Filter candidate pages using this provider's LLM."""
     ...
+
+# 5. (可选) 实现 target preview 入口
+def identify_targets_with_llm(
+    work_dir: Path,
+    config: LLMProviderConfig,
+    api_key: str | None = None,
+    max_pages: int = 12,
+    max_chars: int = 30000,
+) -> list[ComponentTarget]:
+    """Identify selectable part/package/pin-count targets in a family datasheet."""
+    ...
 ```
 
 ### Step 2: 注册 Provider 配置
@@ -141,6 +153,7 @@ def extract_with_llm(work_dir: Path, config: LLMProviderConfig, **kwargs) -> dic
 
 可选实现：
 - `filter_review_pages_with_llm()` — LLM 辅助页面筛选
+- `identify_targets_with_llm()` — 多目标 datasheet 的候选目标预览
 
 通用层 (`client.py` / `parsing.py`) 已经处理了 HTTP 通信、重试、JSON 解析，provider 只需关注 prompt 和业务逻辑。
 

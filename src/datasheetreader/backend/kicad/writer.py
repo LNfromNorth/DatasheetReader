@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from ...config import SymbolLayoutConfig
@@ -69,6 +70,7 @@ def _split_units(pins: list[Pin], layout: SymbolLayoutConfig) -> list[tuple[str,
     units: list[tuple[str, list[Pin]]] = []
     for unit_name in sorted(grouped):
         unit_pins = sorted(grouped[unit_name], key=_pin_sort_key)
+        unit_pins = _arrange_unit_pin_sides(unit_pins)
         if len(unit_pins) <= layout.max_pins_per_side and not _side_overflow(unit_pins, layout.max_pins_per_side):
             units.append((unit_name, unit_pins))
             continue
@@ -82,6 +84,46 @@ def _side_overflow(pins: list[Pin], max_pins_per_side: int) -> bool:
         if sum(1 for pin in pins if pin.side == side) > max_pins_per_side:
             return True
     return False
+
+
+def _arrange_unit_pin_sides(pins: list[Pin]) -> list[Pin]:
+    arranged = [replace(pin, side=_preferred_side(pin)) for pin in pins]
+    return _balance_left_right(arranged)
+
+
+def _preferred_side(pin: Pin) -> str:
+    upper = pin.name.upper()
+    if pin.electrical_type in {"power_in", "power_out"}:
+        return "bottom" if upper.startswith(("GND", "VSS", "AGND", "DGND", "PGND")) else "top"
+    if pin.electrical_type == "no_connect":
+        return "bottom"
+    if pin.electrical_type == "output":
+        return "right"
+    if pin.electrical_type == "input":
+        return "left"
+    if pin.side in {"left", "right"}:
+        return pin.side
+    return "left"
+
+
+def _balance_left_right(pins: list[Pin]) -> list[Pin]:
+    left = [idx for idx, pin in enumerate(pins) if pin.side == "left" and _can_balance(pin)]
+    right = [idx for idx, pin in enumerate(pins) if pin.side == "right" and _can_balance(pin)]
+    arranged = list(pins)
+    while abs(len(left) - len(right)) > 1:
+        if len(left) > len(right):
+            idx = left.pop()
+            right.append(idx)
+            arranged[idx] = replace(arranged[idx], side="right")
+        else:
+            idx = right.pop()
+            left.append(idx)
+            arranged[idx] = replace(arranged[idx], side="left")
+    return arranged
+
+
+def _can_balance(pin: Pin) -> bool:
+    return pin.electrical_type in {"bidirectional", "passive", "unspecified"}
 
 
 def _unit_symbol_lines(

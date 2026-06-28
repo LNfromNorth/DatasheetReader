@@ -79,6 +79,23 @@ class DatasheetPart:
 
 
 @dataclass
+class ComponentTarget:
+    part_number: str = ""
+    package: str = ""
+    package_family: str = ""
+    pin_count: int | None = None
+    package_code: str = ""
+    description: str = ""
+    pages: list[int] = field(default_factory=list)
+    confidence: float = 0.0
+    rationale: str = ""
+
+    def label(self) -> str:
+        parts = [self.part_number, self.package or self.package_family, str(self.pin_count or "")]
+        return " ".join(part for part in parts if part).strip()
+
+
+@dataclass
 class SymbolDecision:
     split_units: bool | None = None
     strategy: str = "auto"
@@ -91,6 +108,8 @@ class SymbolDecision:
 @dataclass
 class PartIR:
     part: DatasheetPart = field(default_factory=DatasheetPart)
+    targets: list[ComponentTarget] = field(default_factory=list)
+    selected_target: ComponentTarget | None = None
     packages: list[PackageCandidate] = field(default_factory=list)
     pins: list[Pin] = field(default_factory=list)
     evidence_pages: list[EvidencePage] = field(default_factory=list)
@@ -114,6 +133,31 @@ def package_from_dict(data: dict[str, Any]) -> PackageCandidate:
     return PackageCandidate(**copied)
 
 
+def target_from_dict(data: dict[str, Any]) -> ComponentTarget:
+    allowed = {
+        "part_number",
+        "package",
+        "package_family",
+        "pin_count",
+        "package_code",
+        "description",
+        "pages",
+        "confidence",
+        "rationale",
+    }
+    copied = {key: value for key, value in data.items() if key in allowed}
+    pin_count = copied.get("pin_count")
+    if pin_count in {"", None}:
+        copied["pin_count"] = None
+    elif not isinstance(pin_count, int):
+        try:
+            copied["pin_count"] = int(pin_count)
+        except (TypeError, ValueError):
+            copied["pin_count"] = None
+    copied["pages"] = [int(page) for page in copied.get("pages", []) if str(page).isdigit()]
+    return ComponentTarget(**copied)
+
+
 def ir_to_dict(ir: PartIR) -> dict[str, Any]:
     return asdict(ir)
 
@@ -132,6 +176,8 @@ def ir_from_dict(data: dict[str, Any]) -> PartIR:
         }
     return PartIR(
         part=DatasheetPart(**part_data),
+        targets=[target_from_dict(item) for item in data.get("targets", [])],
+        selected_target=target_from_dict(data["selected_target"]) if data.get("selected_target") else None,
         packages=[package_from_dict(item) for item in data.get("packages", [])],
         pins=[pin_from_dict(item) for item in data.get("pins", [])],
         evidence_pages=[EvidencePage(**item) for item in data.get("evidence_pages", [])],

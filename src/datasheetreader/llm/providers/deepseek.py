@@ -10,7 +10,16 @@ from ...config import LLMProviderConfig
 from ...extraction import dedupe_pins, write_pins_csv
 from ..client import make_llm_client
 from ..errors import LLMError
-from ...models import EvidencePage, PackageCandidate, Pin, SourceRef, SymbolDecision, load_ir, save_ir
+from ...models import (
+    ComponentTarget,
+    EvidencePage,
+    PackageCandidate,
+    Pin,
+    SourceRef,
+    SymbolDecision,
+    load_ir,
+    save_ir,
+)
 from ...symbol_policy import infer_pin_type, infer_unit_and_side
 
 
@@ -83,7 +92,7 @@ def extract_with_llm(
     if not pages:
         raise LLMError("No page-index.jsonl content is available. Run ingest before LLM extraction.")
     client = make_llm_client(config, api_key=api_key)
-    result = client.chat_json(_system_prompt(), _user_prompt(ir.part.mpn, pages))
+    result = client.chat_json(_system_prompt(), _user_prompt(ir.part.mpn, pages, ir.selected_target))
     raw_path = work_dir / f"{config.name}-extraction.json"
     raw_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -94,6 +103,11 @@ def extract_with_llm(
         ir.part.manufacturer = str(part["manufacturer"])
     if part.get("description"):
         ir.part.description = str(part["description"])
+    targets = [_target_from_llm(item) for item in result.get("targets", []) if isinstance(item, dict)]
+    if targets:
+        ir.targets = targets
+        if ir.selected_target is None and len(targets) == 1:
+            ir.selected_target = targets[0]
 
     pins = [_pin_from_llm(item) for item in result.get("pins", []) if isinstance(item, dict)]
     ir.pins = dedupe_pins([pin for pin in pins if pin.number and pin.name])
@@ -104,6 +118,39 @@ def extract_with_llm(
     save_ir(ir, work_dir / "part.json")
     write_pins_csv(ir.pins, work_dir / "pins.csv")
     return result
+
+
+def identify_targets_with_llm(
+    work_dir: Path,
+    config: LLMProviderConfig,
+    api_key: str | None = None,
+    max_pages: int = 12,
+    max_chars: int = 30000,
+) -> list[ComponentTarget]:
+    """Identify selectable part/package targets in a multi-variant datasheet."""
+    pages = _load_relevant_pages(
+        work_dir,
+        max_pages=max_pages,
+        max_chars=max_chars,
+        context_roles=["ordering", "table_of_contents", "package_reference", "pin_assignment", "pin_description"],
+    )
+    if not pages:
+        raise LLMError("No page-index.jsonl content is available. Run ingest before target analysis.")
+    ir = load_ir(work_dir / "part.json")
+    client = make_llm_client(config, api_key=api_key)
+    result = client.chat_json(_target_system_prompt(), _target_user_prompt(ir.part.mpn, pages))
+    raw_path = work_dir / f"{config.name}-targets.json"
+    raw_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    targets = [_target_from_llm(item) for item in result.get("targets", []) if isinstance(item, dict)]
+    ir.targets = targets
+    if targets and ir.selected_target is None:
+        ir.selected_target = targets[0]
+    save_ir(ir, work_dir / "part.json")
+    (work_dir / "targets.json").write_text(
+        json.dumps([target.__dict__ for target in targets], ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return targets
 
 
 def _load_relevant_pages(
@@ -347,9 +394,14 @@ def _system_prompt() -> str:
     )
 
 
-def _user_prompt(part_name: str, pages: list[dict[str, Any]]) -> str:
+def _user_prompt(part_name: str, pages: list[dict[str, Any]], target: ComponentTarget | None = None) -> str:
     schema = {
         "part": {"mpn": part_name, "manufacturer": "", "description": ""},
+        "targets": [
+            {"part_number": part_name, "package": "LQFP-64", "package_family": "LQFP",
+             "pin_count": 64, "package_code": "", "pages": [43, 49], "confidence": 0.9,
+             "rationale": "Selected package/pinout target."}
+        ],
         "packages": [
             {"package_family": "SOIC", "pin_count": 8, "pitch_mm": 1.27, "body_size_mm": [3.9, 4.9],
              "manufacturer_package_code": "SOIC-8", "source": {"page": 10, "kind": "mechanical_drawing"},
@@ -375,6 +427,7 @@ def _user_prompt(part_name: str, pages: list[dict[str, Any]]) -> str:
     }
     return (
         "Extract KiCad symbol data from these datasheet pages. "
+        f"{_target_instruction(target)}"
         "electrical_type: input/output/bidirectional/power_in/power_out/passive/no_connect/unspecified. "
         "Side: power=top/bottom, GPIO/bus=left, outputs=right, NC=NC. "
         "Keep physical pin name; put alt functions in functions/description. "
@@ -397,6 +450,43 @@ def _user_prompt(part_name: str, pages: list[dict[str, Any]]) -> str:
     )
 
 
+def _target_system_prompt() -> str:
+    return (
+        "You identify selectable component targets inside electronic component datasheets. "
+        "Return only one valid JSON object. Do not include markdown. "
+        "A target is a concrete part-number/package/pin-count combination that may need its own KiCad symbol."
+    )
+
+
+def _target_user_prompt(part_name: str, pages: list[dict[str, Any]]) -> str:
+    schema = {
+        "targets": [
+            {
+                "part_number": part_name,
+                "package": "LQFP-64",
+                "package_family": "LQFP",
+                "pin_count": 64,
+                "package_code": "",
+                "description": "Target-specific description",
+                "pages": [43, 49, 50],
+                "confidence": 0.9,
+                "rationale": "Ordering and pinout pages identify this concrete variant.",
+            }
+        ]
+    }
+    return (
+        "Find all concrete selectable part/package targets in these datasheet pages. "
+        "Do not collapse package variants with different pin counts or different pinouts. "
+        "For STM32-style family datasheets, each package/pin-count target should be separate. "
+        "For USB hub or bridge datasheets with multiple IC variants, each part-number/package target should be separate. "
+        "Prefer targets that have enough information to generate a KiCad symbol. "
+        "Return JSON matching this shape:\n"
+        f"{json.dumps(schema, ensure_ascii=False)}\n\n"
+        "DATASHEET PAGES:\n"
+        f"{json.dumps(pages, ensure_ascii=False)}"
+    )
+
+
 
 def filter_review_pages_with_llm(
     work_dir: Path,
@@ -404,6 +494,7 @@ def filter_review_pages_with_llm(
     api_key: str | None = None,
     review_roles: list[str] | None = None,
     top_pages: int = 16,
+    target: ComponentTarget | None = None,
 ) -> list[int]:
     """Use LLM to filter keyword-matched candidate pages to only those with real content."""
     review_role_set = set(
@@ -458,6 +549,14 @@ def filter_review_pages_with_llm(
         "You are reviewing pages from a component datasheet to select only those that ",
         "contain genuinely useful information for creating a KiCad schematic symbol. ",
     ]
+    if target is not None:
+        target_text = _target_instruction(target)
+        prompt_lines.extend([
+            target_text,
+            "Only select pages relevant to that selected target. Exclude pages for other packages, "
+            "other pin counts, or other IC variants unless the page also contains shared pin data for the target.",
+            "",
+        ])
     if toc_pages:
         prompt_lines.extend([
             "A TABLE OF CONTENTS was detected. Use it to identify exactly which pages "
@@ -533,6 +632,48 @@ def filter_review_pages_with_llm(
     )
 
     return selected_pages
+
+
+def _target_from_llm(item: dict[str, Any]) -> ComponentTarget:
+    pages = item.get("pages") or item.get("source_pages") or []
+    if not isinstance(pages, list):
+        pages = []
+    return ComponentTarget(
+        part_number=str(item.get("part_number") or item.get("mpn") or item.get("part") or "").strip(),
+        package=str(item.get("package") or item.get("package_name") or "").strip(),
+        package_family=str(item.get("package_family") or item.get("family") or "").strip(),
+        pin_count=_optional_int(item.get("pin_count")),
+        package_code=str(item.get("package_code") or item.get("manufacturer_package_code") or "").strip(),
+        description=str(item.get("description") or "").strip(),
+        pages=[page for page in (_optional_int(page) for page in pages) if page is not None],
+        confidence=_clamp_float(item.get("confidence"), default=0.7),
+        rationale=str(item.get("rationale") or "").strip(),
+    )
+
+
+def _target_instruction(target: ComponentTarget | None) -> str:
+    if target is None:
+        return (
+            "If the datasheet contains multiple package variants, pin-count variants, or device variants, "
+            "list them in targets and do not merge pins from different variants. "
+            "If no selected target is provided, extract only the most clearly identified target from part.mpn "
+            "and explain the available alternatives in targets. "
+        )
+    details = {
+        "part_number": target.part_number,
+        "package": target.package,
+        "package_family": target.package_family,
+        "pin_count": target.pin_count,
+        "package_code": target.package_code,
+    }
+    return (
+        "SELECTED TARGET: "
+        f"{json.dumps(details, ensure_ascii=False)}. "
+        "Extract pins, packages, symbol_decision, and review_pages ONLY for this selected target. "
+        "Do not include pins that exist only in another package, another pin count, or another device variant. "
+        "If a table contains several variants, use the columns/rows for the selected target only. "
+    )
+
 
 def _optional_int(value: Any) -> int | None:
     try:

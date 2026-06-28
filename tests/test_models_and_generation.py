@@ -12,7 +12,7 @@ from datasheetreader.llm import parse_json_content
 from datasheetreader.extraction import extract_pin_rows, extract_pin_rows_from_pipe_text, extract_pin_rows_from_tables
 from datasheetreader.kicad_symbol_writer import write_kicad_symbol
 from datasheetreader.footprint import match_footprints
-from datasheetreader.models import DatasheetPart, PartIR, Pin, PackageCandidate, save_ir
+from datasheetreader.models import ComponentTarget, DatasheetPart, PartIR, Pin, PackageCandidate, load_ir, save_ir
 from datasheetreader.pdf_pipeline import classify_page
 from datasheetreader.symbol_decision import decide_symbol_layout
 from datasheetreader.symbol_policy import infer_unit_and_side
@@ -142,6 +142,28 @@ class SymbolTests(unittest.TestCase):
             self.assertIn('(symbol "BIG_1_1"', text)
             self.assertIn('(symbol "BIG_2_1"', text)
 
+    def test_split_symbol_reassigns_unit_pin_sides(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "symbol.kicad_sym"
+            ir = PartIR(
+                part=DatasheetPart(mpn="SPLIT"),
+                pins=[
+                    Pin(number="1", name="VDD", electrical_type="power_in", unit="Core", side="left"),
+                    Pin(number="2", name="GND", electrical_type="power_in", unit="Core", side="left"),
+                    Pin(number="3", name="IN", electrical_type="input", unit="Core", side="left"),
+                    Pin(number="4", name="OUT", electrical_type="output", unit="Core", side="left"),
+                    Pin(number="5", name="GPIO0", electrical_type="bidirectional", unit="Core", side="left"),
+                    Pin(number="6", name="GPIO1", electrical_type="bidirectional", unit="Core", side="left"),
+                ],
+            )
+            write_kicad_symbol(ir, path, layout=default_config().symbol_layout)
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("(pin power_in line", text)
+            self.assertIn(" 270) (length", text)
+            self.assertIn(" 90) (length", text)
+            self.assertIn("(pin output line", text)
+            self.assertIn(" 180) (length", text)
+
 
 class FootprintTests(unittest.TestCase):
     def test_match_footprints_by_metadata(self) -> None:
@@ -202,6 +224,15 @@ class ConfigAndClassificationTests(unittest.TestCase):
             loaded = load_config(path)
             self.assertEqual(loaded.get_provider("deepseek").model, "deepseek-chat")
             self.assertIn("openai", loaded.llm_providers)
+
+    def test_part_ir_preserves_selected_target(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "part.json"
+            target = ComponentTarget(part_number="STM32F405xx", package="LQFP-64", pin_count=64)
+            save_ir(PartIR(part=DatasheetPart(mpn="STM32F405xx"), targets=[target], selected_target=target), path)
+            loaded = load_ir(path)
+            self.assertEqual(loaded.selected_target.package, "LQFP-64")
+            self.assertEqual(loaded.targets[0].pin_count, 64)
 
     def test_root_config_uses_safe_defaults(self) -> None:
         loaded = load_config(Path("datasheetreader.config.json"))

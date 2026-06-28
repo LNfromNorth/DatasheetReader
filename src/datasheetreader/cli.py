@@ -2,15 +2,16 @@ from __future__ import annotations
 
 from pathlib import Path
 import argparse
+import json
 import sys
 
 from .backend.kicad import KiCadBackend
 from .bundle import copy_bundle
 from .config import DEFAULT_CONFIG_FILE, load_config, save_config, default_config
-from .deepseek import extract_with_llm, filter_review_pages_with_llm
+from .deepseek import extract_with_llm, filter_review_pages_with_llm, identify_targets_with_llm
 from .extraction import extract
 from .llm import LLMError
-from .models import PartIR, DatasheetPart, save_ir, load_ir
+from .models import ComponentTarget, PartIR, DatasheetPart, save_ir, load_ir
 from .pdf_pipeline import ingest_pdf, export_filtered_evidence
 from .pipeline_log import PipelineLogger
 from .symbol_decision import decide_symbol_layout
@@ -29,9 +30,26 @@ def main(argv: list[str] | None = None) -> None:
     ingest.add_argument("--part")
     ingest.add_argument("--top-pages", type=int, default=12)
 
+    targets = sub.add_parser("targets")
+    targets.add_argument("pdf")
+    targets.add_argument("--out", required=True)
+    targets.add_argument("--config", default=DEFAULT_CONFIG_FILE)
+    targets.add_argument("--part")
+    targets.add_argument("--llm-provider")
+    targets.add_argument("--api-key")
+    targets.add_argument("--deepseek-api-key")
+    targets.add_argument("--deepseek-model")
+    targets.add_argument("--deepseek-base-url")
+    targets.add_argument("--top-pages", type=int, default=12)
+    targets.add_argument("--llm-pages", type=int, default=12)
+    targets.add_argument("--llm-chars", type=int, default=30000)
+
     extract_cmd = sub.add_parser("extract")
     extract_cmd.add_argument("work_dir")
     extract_cmd.add_argument("--config", default=DEFAULT_CONFIG_FILE)
+    extract_cmd.add_argument("--target", help="Selected part number / component variant to extract.")
+    extract_cmd.add_argument("--package", help="Selected package name or code, e.g. LQFP-64.")
+    extract_cmd.add_argument("--pin-count", type=int, help="Selected target pin count.")
     extract_cmd.add_argument("--use-llm", action="store_true")
     extract_cmd.add_argument("--llm-provider")
     extract_cmd.add_argument("--api-key")
@@ -68,6 +86,9 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("pdf")
     run.add_argument("--config", default=DEFAULT_CONFIG_FILE)
     run.add_argument("--part")
+    run.add_argument("--target", help="Selected part number / component variant to extract.")
+    run.add_argument("--package", help="Selected package name or code, e.g. LQFP-64.")
+    run.add_argument("--pin-count", type=int, help="Selected target pin count.")
     run.add_argument("--out")
     run.add_argument("--kicad-lib")
     run.add_argument("--footprint", default="")
@@ -89,8 +110,26 @@ def main(argv: list[str] | None = None) -> None:
         save_config(default_config(), Path(args.out))
     elif args.command == "ingest":
         ingest_pdf(Path(args.pdf), Path(args.out), part_name=args.part, top_pages=args.top_pages)
+    elif args.command == "targets":
+        config = load_config(Path(args.config))
+        work_dir = Path(args.out)
+        ingest_pdf(Path(args.pdf), work_dir, part_name=args.part, top_pages=args.top_pages)
+        provider = config.get_provider(args.llm_provider)
+        if args.deepseek_model:
+            provider.model = args.deepseek_model
+        if args.deepseek_base_url:
+            provider.base_url = args.deepseek_base_url
+        found = identify_targets_with_llm(
+            work_dir,
+            provider,
+            api_key=args.api_key or args.deepseek_api_key,
+            max_pages=args.llm_pages,
+            max_chars=args.llm_chars,
+        )
+        print(json.dumps([target.__dict__ for target in found], ensure_ascii=False, indent=2))
     elif args.command == "extract":
         _ensure_part_json(Path(args.work_dir))
+        _apply_target_args(Path(args.work_dir), args)
         if args.use_llm or args.use_deepseek:
             _run_llm_extract(args, Path(args.work_dir))
         else:
@@ -175,6 +214,7 @@ def main(argv: list[str] | None = None) -> None:
             top_pages=review_page_limit,
             review_roles=config.evidence.review_roles,
         )
+        _apply_target_args(work_dir, args)
         page_summary = _page_index_summary(work_dir)
         keyword_pages = page_summary.get("pages_indexed", 0)
 
@@ -189,6 +229,7 @@ def main(argv: list[str] | None = None) -> None:
                 api_key=args.api_key or args.deepseek_api_key,
                 review_roles=config.evidence.review_roles,
                 top_pages=review_page_limit,
+                target=load_ir(work_dir / "part.json").selected_target,
             )
             if selected:
                 # Re-export evidence for only the LLM-selected pages
@@ -348,6 +389,50 @@ def _ensure_part_json(work_dir: Path) -> None:
     if not path.exists():
         work_dir.mkdir(parents=True, exist_ok=True)
         save_ir(PartIR(part=DatasheetPart(mpn=work_dir.name)), path)
+
+
+def _apply_target_args(work_dir: Path, args: argparse.Namespace) -> None:
+    selected = _target_from_args(args)
+    if selected is None:
+        return
+    _ensure_part_json(work_dir)
+    ir = load_ir(work_dir / "part.json")
+    ir.selected_target = selected
+    if selected.part_number:
+        ir.part.mpn = selected.part_number
+    if not any(_same_target(existing, selected) for existing in ir.targets):
+        ir.targets.append(selected)
+    save_ir(ir, work_dir / "part.json")
+
+
+def _target_from_args(args: argparse.Namespace) -> ComponentTarget | None:
+    target_name = getattr(args, "target", None) or getattr(args, "part", None)
+    package = getattr(args, "package", None)
+    pin_count = getattr(args, "pin_count", None)
+    if not target_name and not package and pin_count is None:
+        return None
+    return ComponentTarget(
+        part_number=target_name or "",
+        package=package or "",
+        package_family=_package_family(package or ""),
+        pin_count=pin_count,
+        rationale="Selected from CLI arguments.",
+        confidence=1.0,
+    )
+
+
+def _same_target(left: ComponentTarget, right: ComponentTarget) -> bool:
+    return (
+        left.part_number == right.part_number
+        and left.package == right.package
+        and left.pin_count == right.pin_count
+    )
+
+
+def _package_family(package: str) -> str:
+    if not package:
+        return ""
+    return package.split("-", 1)[0].split("_", 1)[0].upper()
 
 
 def _default_output_dir(pdf_path: Path, part_name: str | None = None) -> Path:
