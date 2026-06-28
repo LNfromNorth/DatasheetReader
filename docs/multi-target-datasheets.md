@@ -11,20 +11,33 @@ The flow follows the same two-stage shape shown in `docs/librizer.log`.
 Use the project script for the standard flow:
 
 ```bash
+./run_datasheet.sh ~/download/stm32xxx.pdf STM32F405xx
+```
+
+The script lists all detected targets and prompts for a selection before
+generating the symbol.
+
+To skip the prompt when you already know the package:
+
+```bash
 ./run_datasheet.sh ~/download/stm32xxx.pdf STM32F405xx LQFP-64 64
 ```
 
-Equivalent environment-variable form:
+Equivalent environment-variable forms:
 
 ```bash
 TARGET_PART=STM32F405xx TARGET_PACKAGE=LQFP-64 TARGET_PIN_COUNT=64 \
   ./run_datasheet.sh ~/download/stm32xxx.pdf
+
+TARGET_INDEX=2 ./run_datasheet.sh ~/download/stm32xxx.pdf STM32F405xx
 ```
 
 When an LLM API key is configured, the script first writes a target preview to
-`output/<part>__targets/`, chooses the requested target, then generates
-`output/<part>-<package>/`. If no target is requested, it selects the highest
-confidence candidate and prints the selected part/package/pin count.
+`output/<part>__targets/`, displays the candidates, then generates
+`output/<part>-<package>/` for the selected target. In non-interactive
+environments, or when `TARGET_AUTO_SELECT=1` is set, it selects the
+highest-confidence recommended target and prints the selected part/package/pin
+count.
 
 ### Manual commands
 
