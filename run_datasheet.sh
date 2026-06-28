@@ -112,7 +112,7 @@ SELECTED_PACKAGE="$REQUESTED_PACKAGE"
 SELECTED_PIN_COUNT="$REQUESTED_PIN_COUNT"
 
 if [[ -n "$USE_LLM" ]]; then
-  echo "[1/2] Identifying selectable datasheet targets..." >&2
+  echo "[1/7] Identifying selectable datasheet targets..." >&2
   "$PYTHON_BIN" -m datasheetreader targets "$PDF_PATH" \
     --config "$CONFIG_PATH" \
     --part "$REQUESTED_PART" \
@@ -320,7 +320,14 @@ elif [[ -n "$SELECTED_PIN_COUNT" ]]; then
 fi
 OUT_DIR="output/$(sanitize "$OUT_LABEL")"
 
-echo "[2/2] Generating KiCad library bundle..." >&2
+if [[ -n "$USE_LLM" ]]; then
+  export DATASHEETREADER_PHASE_OFFSET=1
+  export DATASHEETREADER_PHASE_TOTAL=7
+else
+  export DATASHEETREADER_PHASE_OFFSET=0
+  export DATASHEETREADER_PHASE_TOTAL=6
+fi
+
 "$PYTHON_BIN" -m datasheetreader run "$PDF_PATH" \
   --config "$CONFIG_PATH" \
   --part "$SELECTED_PART" \

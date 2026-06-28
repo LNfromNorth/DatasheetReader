@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import argparse
 import json
+import os
 import sys
 
 from .backend.kicad import KiCadBackend
@@ -168,11 +169,15 @@ def main(argv: list[str] | None = None) -> None:
         work_dir = Path(args.out) if args.out else _default_output_dir(Path(args.pdf), args.part)
         logger = PipelineLogger(work_dir)
 
+        phase_offset = int(os.environ.get("DATASHEETREADER_PHASE_OFFSET", "0") or "0")
+        total_steps = int(os.environ.get("DATASHEETREADER_PHASE_TOTAL", "6") or "6")
+
         # Phase logging helper
         def _phase(step: int, total: int, label: str) -> None:
-            print(f"[{step}/{total}] {label}...", file=sys.stderr, flush=True)
+            display_step = phase_offset + step
+            clean_label = label.rstrip(".")
+            print(f"[{display_step}/{total}] {clean_label}...", file=sys.stderr, flush=True)
 
-        total_steps = 6
         current = 0
 
         if verbose:
