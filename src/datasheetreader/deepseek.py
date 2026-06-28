@@ -1,17 +1,14 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import json
-import os
 import re
-import time
-import urllib.error
-import urllib.request
 
+from .config import LLMProviderConfig
 from .extraction import dedupe_pins, write_pins_csv
+from .llm import LLMError, make_llm_client, parse_json_content
 from .models import PackageCandidate, Pin, SourceRef, load_ir, save_ir
 from .symbol_policy import infer_pin_type, infer_unit_and_side
 
@@ -20,18 +17,30 @@ DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-chat"
 
 
-class DeepSeekError(RuntimeError):
-    pass
+DeepSeekError = LLMError
 
 
-@dataclass
-class DeepSeekConfig:
-    api_key: str
-    model: str = DEFAULT_MODEL
-    base_url: str = DEFAULT_BASE_URL
-    temperature: float = 0.0
-    timeout: int = 120
-    max_retries: int = 2
+class DeepSeekConfig(LLMProviderConfig):
+    def __init__(
+        self,
+        api_key: str = "",
+        model: str = DEFAULT_MODEL,
+        base_url: str = DEFAULT_BASE_URL,
+        temperature: float = 0.0,
+        timeout: int = 120,
+        max_retries: int = 2,
+    ):
+        super().__init__(
+            name="deepseek",
+            provider_type="openai_compatible",
+            base_url=base_url,
+            api_key_env="DEEPSEEK_API_KEY",
+            api_key=api_key,
+            model=model,
+            temperature=temperature,
+            timeout=timeout,
+            max_retries=max_retries,
+        )
 
     @classmethod
     def from_env(
@@ -40,91 +49,39 @@ class DeepSeekConfig:
         model: str | None = None,
         base_url: str | None = None,
     ) -> "DeepSeekConfig":
-        resolved_key = api_key or os.environ.get("DEEPSEEK_API_KEY", "")
-        if not resolved_key:
-            raise DeepSeekError("DeepSeek API key is required. Set DEEPSEEK_API_KEY or pass --deepseek-api-key.")
+        import os
+
         return cls(
-            api_key=resolved_key,
+            api_key=api_key or os.environ.get("DEEPSEEK_API_KEY", ""),
             model=model or os.environ.get("DEEPSEEK_MODEL", DEFAULT_MODEL),
             base_url=(base_url or os.environ.get("DEEPSEEK_BASE_URL", DEFAULT_BASE_URL)).rstrip("/"),
         )
 
 
-class DeepSeekClient:
-    def __init__(self, config: DeepSeekConfig):
-        self.config = config
-
-    def chat_json(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
-        payload = {
-            "model": self.config.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            "temperature": self.config.temperature,
-            "response_format": {"type": "json_object"},
-        }
-        url = f"{self.config.base_url}/chat/completions"
-        body = json.dumps(payload).encode("utf-8")
-        headers = {
-            "Authorization": f"Bearer {self.config.api_key}",
-            "Content-Type": "application/json",
-        }
-        last_error: Exception | None = None
-        for attempt in range(self.config.max_retries + 1):
-            request = urllib.request.Request(url, data=body, headers=headers, method="POST")
-            try:
-                with urllib.request.urlopen(request, timeout=self.config.timeout) as response:
-                    raw = response.read().decode("utf-8")
-                data = json.loads(raw)
-                content = data["choices"][0]["message"]["content"]
-                return parse_json_content(content)
-            except urllib.error.HTTPError as exc:
-                last_error = exc
-                if exc.code in {401, 403}:
-                    raise DeepSeekError(
-                        f"DeepSeek authorization failed with HTTP {exc.code}. "
-                        "Check that DEEPSEEK_API_KEY is valid and belongs to DeepSeek."
-                    ) from exc
-                if attempt < self.config.max_retries:
-                    time.sleep(1.5 * (attempt + 1))
-                    continue
-            except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError) as exc:
-                last_error = exc
-                if attempt < self.config.max_retries:
-                    time.sleep(1.5 * (attempt + 1))
-                    continue
-        raise DeepSeekError(f"DeepSeek request failed: {last_error}")
-
-
-def parse_json_content(content: str) -> dict[str, Any]:
-    try:
-        return json.loads(content)
-    except json.JSONDecodeError:
-        pass
-    match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", content, re.S)
-    if match:
-        return json.loads(match.group(1))
-    start = content.find("{")
-    end = content.rfind("}")
-    if start >= 0 and end > start:
-        return json.loads(content[start : end + 1])
-    raise DeepSeekError("DeepSeek response did not contain a JSON object.")
-
-
 def extract_with_deepseek(
     work_dir: Path,
-    config: DeepSeekConfig,
+    config: LLMProviderConfig,
+    api_key: str | None = None,
+    max_pages: int = 12,
+    max_chars: int = 45000,
+) -> dict[str, Any]:
+    return extract_with_llm(work_dir, config, api_key=api_key, max_pages=max_pages, max_chars=max_chars)
+
+
+def extract_with_llm(
+    work_dir: Path,
+    config: LLMProviderConfig,
+    api_key: str | None = None,
     max_pages: int = 12,
     max_chars: int = 45000,
 ) -> dict[str, Any]:
     ir = load_ir(work_dir / "part.json")
     pages = _load_relevant_pages(work_dir, max_pages=max_pages, max_chars=max_chars)
     if not pages:
-        raise DeepSeekError("No page-index.jsonl content is available. Run ingest before DeepSeek extraction.")
-    client = DeepSeekClient(config)
+        raise LLMError("No page-index.jsonl content is available. Run ingest before LLM extraction.")
+    client = make_llm_client(config, api_key=api_key)
     result = client.chat_json(_system_prompt(), _user_prompt(ir.part.mpn, pages))
-    raw_path = work_dir / "deepseek-extraction.json"
+    raw_path = work_dir / f"{config.name}-extraction.json"
     raw_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
     part = result.get("part") or {}

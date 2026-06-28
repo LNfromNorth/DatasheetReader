@@ -96,13 +96,14 @@ def write_report(work_dir: Path, checks: list[CheckResult]) -> None:
     for name in [
         "part.json",
         "pins.csv",
-        "deepseek-extraction.json",
         "pins.kipart.csv",
         "symbol.kicad_sym",
         "footprint_candidates.json",
     ]:
         if (work_dir / name).exists():
             lines.append(f"- {name}")
+    for extraction in sorted(work_dir.glob("*-extraction.json")):
+        lines.append(f"- {extraction.name}")
     evidence_dir = work_dir / "evidence"
     if evidence_dir.exists():
         lines.append("- evidence/")

@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from pathlib import Path
 import argparse
-import json
 import sys
 
 from .bundle import copy_bundle
-from .deepseek import DeepSeekConfig, DeepSeekError, extract_with_deepseek
+from .config import DEFAULT_CONFIG_FILE, load_config, save_config, default_config
+from .deepseek import extract_with_llm
 from .extraction import extract
 from .footprint import match_footprints
+from .llm import LLMError
 from .models import PartIR, DatasheetPart, save_ir
 from .pdf_pipeline import ingest_pdf
 from .review import run_review
@@ -20,7 +21,7 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     init = sub.add_parser("init-config")
-    init.add_argument("--out", default="datasheetreader.config.json")
+    init.add_argument("--out", default=DEFAULT_CONFIG_FILE)
 
     ingest = sub.add_parser("ingest")
     ingest.add_argument("pdf")
@@ -30,6 +31,10 @@ def main(argv: list[str] | None = None) -> None:
 
     extract_cmd = sub.add_parser("extract")
     extract_cmd.add_argument("work_dir")
+    extract_cmd.add_argument("--config", default=DEFAULT_CONFIG_FILE)
+    extract_cmd.add_argument("--use-llm", action="store_true")
+    extract_cmd.add_argument("--llm-provider")
+    extract_cmd.add_argument("--api-key")
     extract_cmd.add_argument("--use-deepseek", action="store_true")
     extract_cmd.add_argument("--deepseek-api-key")
     extract_cmd.add_argument("--deepseek-model")
@@ -39,8 +44,12 @@ def main(argv: list[str] | None = None) -> None:
 
     gen = sub.add_parser("generate-symbol")
     gen.add_argument("work_dir")
+    gen.add_argument("--config", default=DEFAULT_CONFIG_FILE)
     gen.add_argument("--footprint", default="")
     gen.add_argument("--no-kipart", action="store_true")
+    gen.add_argument("--pin-spacing", type=float)
+    gen.add_argument("--max-pins-per-side", type=int)
+    gen.add_argument("--no-split-units", action="store_true")
 
     match = sub.add_parser("match-footprint")
     match.add_argument("work_dir")
@@ -56,11 +65,15 @@ def main(argv: list[str] | None = None) -> None:
 
     run = sub.add_parser("run")
     run.add_argument("pdf")
+    run.add_argument("--config", default=DEFAULT_CONFIG_FILE)
     run.add_argument("--part")
     run.add_argument("--out", required=True)
     run.add_argument("--kicad-lib")
     run.add_argument("--footprint", default="")
     run.add_argument("--no-kipart", action="store_true")
+    run.add_argument("--use-llm", action="store_true")
+    run.add_argument("--llm-provider")
+    run.add_argument("--api-key")
     run.add_argument("--use-deepseek", action="store_true")
     run.add_argument("--deepseek-api-key")
     run.add_argument("--deepseek-model")
@@ -71,32 +84,30 @@ def main(argv: list[str] | None = None) -> None:
 
     args = parser.parse_args(argv)
     if args.command == "init-config":
-        Path(args.out).write_text(
-            json.dumps(
-                {
-                    "kicad_footprint_libraries": [],
-                    "enable_llm": True,
-                    "llm_provider": "deepseek",
-                    "deepseek_base_url": "https://api.deepseek.com",
-                    "deepseek_model": "deepseek-chat",
-                    "enable_ocr": False,
-                    "symbol_backend": "kipart",
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
+        save_config(default_config(), Path(args.out))
     elif args.command == "ingest":
         ingest_pdf(Path(args.pdf), Path(args.out), part_name=args.part, top_pages=args.top_pages)
     elif args.command == "extract":
         _ensure_part_json(Path(args.work_dir))
-        if args.use_deepseek:
-            _run_deepseek_extract(args, Path(args.work_dir))
+        if args.use_llm or args.use_deepseek:
+            _run_llm_extract(args, Path(args.work_dir))
         else:
             extract(Path(args.work_dir))
     elif args.command == "generate-symbol":
-        warnings = generate_symbol(Path(args.work_dir), footprint=args.footprint, run_kipart=not args.no_kipart)
+        config = load_config(Path(args.config))
+        layout = config.symbol_layout
+        if args.pin_spacing is not None:
+            layout.pin_spacing_mm = args.pin_spacing
+        if args.max_pins_per_side is not None:
+            layout.max_pins_per_side = args.max_pins_per_side
+        if args.no_split_units:
+            layout.split_units = False
+        warnings = generate_symbol(
+            Path(args.work_dir),
+            footprint=args.footprint,
+            run_kipart=not args.no_kipart,
+            layout=layout,
+        )
         for warning in warnings:
             print(f"WARN {warning}")
     elif args.command == "match-footprint":
@@ -108,11 +119,13 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "run":
         work_dir = Path(args.out)
         ingest_pdf(Path(args.pdf), work_dir, part_name=args.part, top_pages=args.top_pages)
-        if args.use_deepseek:
-            _run_deepseek_extract(args, work_dir)
+        if args.use_llm or args.use_deepseek:
+            _run_llm_extract(args, work_dir)
         else:
             extract(work_dir)
-        warnings = generate_symbol(work_dir, footprint=args.footprint, run_kipart=not args.no_kipart)
+        config = load_config(Path(args.config))
+        layout = config.symbol_layout
+        warnings = generate_symbol(work_dir, footprint=args.footprint, run_kipart=not args.no_kipart, layout=layout)
         for warning in warnings:
             print(f"WARN {warning}")
         if args.kicad_lib:
@@ -127,19 +140,23 @@ def _ensure_part_json(work_dir: Path) -> None:
         save_ir(PartIR(part=DatasheetPart(mpn=work_dir.name)), path)
 
 
-def _run_deepseek_extract(args: argparse.Namespace, work_dir: Path) -> None:
+def _run_llm_extract(args: argparse.Namespace, work_dir: Path) -> None:
     try:
-        config = DeepSeekConfig.from_env(
-            api_key=args.deepseek_api_key,
-            model=args.deepseek_model,
-            base_url=args.deepseek_base_url,
-        )
-        extract_with_deepseek(
+        app_config = load_config(Path(args.config))
+        provider_name = args.llm_provider or ("deepseek" if args.use_deepseek else None)
+        provider = app_config.get_provider(provider_name)
+        if args.deepseek_model:
+            provider.model = args.deepseek_model
+        if args.deepseek_base_url:
+            provider.base_url = args.deepseek_base_url
+        api_key = args.api_key or args.deepseek_api_key
+        extract_with_llm(
             work_dir,
-            config,
+            provider,
+            api_key=api_key,
             max_pages=args.llm_pages,
             max_chars=args.llm_chars,
         )
-    except DeepSeekError as exc:
+    except (LLMError, ValueError) as exc:
         print(f"ERROR {exc}", file=sys.stderr)
         raise SystemExit(2) from None

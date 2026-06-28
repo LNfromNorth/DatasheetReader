@@ -6,6 +6,7 @@ from typing import Iterable
 
 import json
 import re
+import shutil
 
 from .models import CheckResult, DatasheetPart, EvidencePage, PartIR, save_ir
 
@@ -69,18 +70,44 @@ def _score(text: str, keywords: Iterable[str]) -> float:
 
 
 def classify_page(text: str) -> tuple[list[str], float]:
+    lower = text.lower()
     role_scores = {
-        "pin_table": _score(text, PIN_KEYWORDS),
-        "mechanical_drawing": _score(text, PACKAGE_KEYWORDS),
+        "pin_assignment": 0.0,
+        "pin_description": 0.0,
+        "pinout_diagram": 0.0,
+        "package_reference": 0.0,
+        "mechanical_drawing": 0.0,
+        "land_pattern": 0.0,
         "ordering": _score(text, ORDERING_KEYWORDS),
     }
+    if _looks_like_pin_assignment_text(text):
+        role_scores["pin_assignment"] = 0.9
+    elif re.search(r"\bpin no\.\b", lower) and re.search(r"\btype\b", lower):
+        role_scores["pin_assignment"] = 0.45
+    if re.search(r"\bpin descriptions?\b|pin name\s*\|?\s*pin no\.?\s*\|?\s*type\s*\|?\s*description", lower):
+        role_scores["pin_description"] = 0.75
+    if re.search(r"\bfigure\b.{0,80}\bpin assignments?\b|lqfp[- ]?\d+|package size", lower, re.S):
+        role_scores["pinout_diagram"] = 0.65
+        role_scores["package_reference"] = max(role_scores["package_reference"], 0.55)
+    package_score = _score(text, PACKAGE_KEYWORDS)
+    if package_score >= 0.25:
+        role_scores["mechanical_drawing"] = package_score
+    if re.search(r"\bland pattern\b|recommended footprint|recommended land|solder paste", lower):
+        role_scores["land_pattern"] = 0.85
     roles = [role for role, score in role_scores.items() if score >= 0.25]
-    if re.search(r"\b(pin|no\.?|terminal)\b.{0,30}\b(name|signal|function|description)\b", text, re.I | re.S):
-        if "pin_table" not in roles:
-            roles.append("pin_table")
-        role_scores["pin_table"] = max(role_scores["pin_table"], 0.75)
+    if "pin_assignment" in roles and "pin_table" not in roles:
+        roles.append("pin_table")
     score = max(role_scores.values(), default=0.0)
     return roles, round(score, 3)
+
+
+def _looks_like_pin_assignment_text(text: str) -> bool:
+    if "description" in text.lower() and "pin assignments table" not in text.lower():
+        return False
+    if not re.search(r"name\s*\|?\s*pin no\.?\s*\|?\s*type", text, re.I):
+        return False
+    rows = re.findall(r"\b[A-Z0-9_/\-]+\s*\|\s*\d+\s*\|\s*[A-Z/ ]+\b", text)
+    return len(rows) >= 3
 
 
 def ingest_pdf(pdf_path: Path, out_dir: Path, part_name: str | None = None, top_pages: int = 12) -> PartIR:
@@ -113,11 +140,14 @@ def ingest_pdf(pdf_path: Path, out_dir: Path, part_name: str | None = None, top_
             image_name = f"evidence/page-{idx:03d}.png"
             pdf_name = f"evidence/page-{idx:03d}.pdf"
             pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
-            pix.save(out_dir / image_name)
+            image_path = out_dir / image_name
+            pix.save(image_path)
             one_page = fitz.open()
             one_page.insert_pdf(doc, from_page=idx - 1, to_page=idx - 1)
-            one_page.save(out_dir / pdf_name)
+            pdf_path = out_dir / pdf_name
+            one_page.save(pdf_path)
             one_page.close()
+            _copy_role_evidence(out_dir, image_path, pdf_path, roles)
         page_indexes.append(PageIndex(idx, text, roles, score, image_name, pdf_name, tables))
     doc.close()
 
@@ -144,6 +174,16 @@ def ingest_pdf(pdf_path: Path, out_dir: Path, part_name: str | None = None, top_
     )
     save_ir(ir, out_dir / "part.json")
     return ir
+
+
+def _copy_role_evidence(out_dir: Path, image_path: Path, pdf_path: Path, roles: list[str]) -> None:
+    for role in roles:
+        if role == "pin_table":
+            continue
+        role_dir = out_dir / "evidence" / "by-role" / role
+        role_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(image_path, role_dir / image_path.name)
+        shutil.copy2(pdf_path, role_dir / pdf_path.name)
 
 
 def _extract_table_texts(page) -> list[str]:

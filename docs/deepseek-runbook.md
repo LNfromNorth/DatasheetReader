@@ -22,7 +22,13 @@ KiCad CLI 是外部程序。如果本机安装了 KiCad，`review` 阶段会尝�
 
 ## 2. 配置 DeepSeek
 
-DeepSeek 使用 OpenAI-compatible Chat API。
+模型调用通过 `datasheetreader.config.json` 配置。先生成默认配置：
+
+```bash
+PYTHONPATH=src python -m datasheetreader init-config
+```
+
+默认配置包含两个 OpenAI-compatible provider：`deepseek` 和 `openai`。DeepSeek 使用 OpenAI-compatible Chat API。
 
 ```bash
 export DEEPSEEK_API_KEY="你的 DeepSeek API Key"
@@ -30,13 +36,38 @@ export DEEPSEEK_MODEL="deepseek-chat"
 export DEEPSEEK_BASE_URL="https://api.deepseek.com"
 ```
 
-也可以通过命令行传入：
+也可以通过命令行覆盖：
 
 ```bash
+--use-llm
+--llm-provider deepseek
+--api-key "你的 key"
+```
+
+兼容旧参数：
+
+```bash
+--use-deepseek
 --deepseek-api-key "你的 key"
 --deepseek-model deepseek-chat
 --deepseek-base-url https://api.deepseek.com
 ```
+
+配置文件中的 `symbol_layout` 可控制 fallback symbol writer 的布局：
+
+```json
+{
+  "symbol_layout": {
+    "pin_spacing_mm": 3.81,
+    "pin_length_mm": 5.08,
+    "max_pins_per_side": 32,
+    "font_size_mm": 1.0,
+    "split_units": true
+  }
+}
+```
+
+大引脚器件如果出现 pin 名称拥挤，可以增大 `pin_spacing_mm` 或减小 `max_pins_per_side`。
 
 ## 3. 一键运行
 
@@ -44,7 +75,8 @@ export DEEPSEEK_BASE_URL="https://api.deepseek.com"
 PYTHONPATH=src python -m datasheetreader run /path/to/datasheet.pdf \
   --part YOUR_PART_NUMBER \
   --out output/YOUR_PART_NUMBER \
-  --use-deepseek \
+  --use-llm \
+  --llm-provider deepseek \
   --kicad-lib /path/to/kicad/footprints
 ```
 
@@ -54,7 +86,8 @@ PYTHONPATH=src python -m datasheetreader run /path/to/datasheet.pdf \
 PYTHONPATH=src python -m datasheetreader run /path/to/datasheet.pdf \
   --part YOUR_PART_NUMBER \
   --out output/YOUR_PART_NUMBER \
-  --use-deepseek
+  --use-llm \
+  --llm-provider deepseek
 ```
 
 ## 4. 分步运行
@@ -71,13 +104,19 @@ PYTHONPATH=src python -m datasheetreader ingest /path/to/datasheet.pdf \
 
 - `page-index.jsonl`：每页文本、表格文本、角色和得分；
 - `evidence/`：疑似 pin/package/mechanical/ordering 页面 PNG/PDF；
+- `evidence/by-role/pin_assignment/`：引脚分配页；
+- `evidence/by-role/pin_description/`：引脚描述页；
+- `evidence/by-role/package_reference/`：封装/型号参考页；
+- `evidence/by-role/mechanical_drawing/`：机械尺寸或封装参考页；
+- `evidence/by-role/land_pattern/`：推荐焊盘页；
 - `part.json`：初始 IR。
 
 ### 4.2 使用 DeepSeek 抽取引脚和封装信息
 
 ```bash
 PYTHONPATH=src python -m datasheetreader extract output/YOUR_PART_NUMBER \
-  --use-deepseek
+  --use-llm \
+  --llm-provider deepseek
 ```
 
 输出：

@@ -5,11 +5,13 @@ from tempfile import TemporaryDirectory
 import json
 import unittest
 
+from datasheetreader.config import default_config, load_config, save_config
 from datasheetreader.deepseek import normalize_electrical_type, parse_json_content
 from datasheetreader.extraction import extract_pin_rows, extract_pin_rows_from_tables
 from datasheetreader.kicad_symbol_writer import write_kicad_symbol
 from datasheetreader.footprint import match_footprints
 from datasheetreader.models import DatasheetPart, PartIR, Pin, PackageCandidate, save_ir
+from datasheetreader.pdf_pipeline import classify_page
 from datasheetreader.symbol import write_kipart_csv
 
 
@@ -71,6 +73,21 @@ class SymbolTests(unittest.TestCase):
             self.assertIn('(symbol "TEST123"', text)
             self.assertIn('(number "1"', text)
 
+    def test_internal_symbol_writer_splits_large_units(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "symbol.kicad_sym"
+            ir = PartIR(
+                part=DatasheetPart(mpn="BIG"),
+                pins=[
+                    Pin(number=str(i), name=f"GPIO{i}", electrical_type="bidirectional", unit="GPIO")
+                    for i in range(1, 41)
+                ],
+            )
+            write_kicad_symbol(ir, path, layout=default_config().symbol_layout)
+            text = path.read_text(encoding="utf-8")
+            self.assertIn('(symbol "BIG_1_1"', text)
+            self.assertIn('(symbol "BIG_2_1"', text)
+
 
 class FootprintTests(unittest.TestCase):
     def test_match_footprints_by_metadata(self) -> None:
@@ -121,6 +138,27 @@ class DeepSeekParsingTests(unittest.TestCase):
         self.assertEqual(normalize_electrical_type("I/O"), "bidirectional")
         self.assertEqual(normalize_electrical_type("Power Input"), "power_in")
         self.assertEqual(normalize_electrical_type("NC"), "no_connect")
+
+
+class ConfigAndClassificationTests(unittest.TestCase):
+    def test_config_roundtrip_has_deepseek_provider(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            save_config(default_config(), path)
+            loaded = load_config(path)
+            self.assertEqual(loaded.get_provider("deepseek").model, "deepseek-chat")
+            self.assertIn("openai", loaded.llm_providers)
+
+    def test_classify_assignment_separates_description(self) -> None:
+        assignment_roles, _ = classify_page(
+            "Name | Pin No. | Type\nGND | 1 | G\nVDD | 2 | P\nGPIO | 3 | I/O"
+        )
+        description_roles, _ = classify_page(
+            "Pin Name | Pin No. | Type | Description\nGPIO | 3 | I/O | General Purpose"
+        )
+        self.assertIn("pin_assignment", assignment_roles)
+        self.assertIn("pin_description", description_roles)
+        self.assertNotIn("pin_assignment", description_roles)
 
 
 if __name__ == "__main__":
