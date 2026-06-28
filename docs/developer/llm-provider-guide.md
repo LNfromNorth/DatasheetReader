@@ -188,4 +188,4 @@ result = parse_json_content(llm_response_text)
 ## 参考
 
 - DeepSeek provider 完整实现: `src/datasheetreader/llm/providers/deepseek.py`
-- 代码分类总览: `CODE_CLASSIFICATION.md`
+- 代码分类总览: `code-classification.md`

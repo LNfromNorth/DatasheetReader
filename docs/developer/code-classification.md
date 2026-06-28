@@ -67,5 +67,5 @@ src/datasheetreader/
 
 ## 文档
 
-- `docs/llm-provider-guide.md` 说明 LLM 分层、DeepSeek provider 入口和添加新 provider 的最小接口。
-- `docs/multi-target-datasheets.md` 说明多目标 datasheet 的两阶段工作流。
+- `docs/developer/llm-provider-guide.md` 说明 LLM 分层、DeepSeek provider 入口和添加新 provider 的最小接口。
+- `docs/user/multi-target-datasheets.md` 说明多目标 datasheet 的两阶段工作流。

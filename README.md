@@ -81,10 +81,13 @@ docs/               architecture, provider, and workflow notes
 
 ## Documentation
 
-- `docs/multi-target-datasheets.md` - target preview and selected-target workflow.
-- `docs/llm-provider-guide.md` - adding or adapting LLM providers.
-- `docs/CODE_CLASSIFICATION.md` - module responsibilities.
-- `docs/github-publish.md` - converting this workspace to a normal `.git` repo and pushing to GitHub.
+- `docs/README.md` - documentation index.
+- `docs/user/quick-start.md` - quick start for users.
+- `docs/user/multi-target-datasheets.md` - target preview and selected-target workflow.
+- `docs/developer/extending.md` - adding EDA backends and LLM providers.
+- `docs/developer/llm-provider-guide.md` - provider-specific LLM guidance.
+- `docs/design/` - design goals and implementation notes.
+- `docs/operations/github-publish.md` - publishing to GitHub.
 
 ## Verification
 
@@ -98,3 +101,17 @@ python -m compileall src
 - `output/`, virtual environments, logs, PDFs, and `.env` are intentionally
   ignored.
 - `.env.example` is safe to commit; real API keys belong in `.env`.
+
+## Acknowledgements
+
+DatasheetReader builds on and is designed to interoperate with several excellent
+projects and ecosystems:
+
+- [KiCad](https://www.kicad.org/) and `kicad-cli` for schematic library tooling
+  and symbol preview/export workflows.
+- [KiPart](https://github.com/devbisme/KiPart) for the CSV-to-KiCad-symbol path
+  used by the KiCad backend.
+- [PyMuPDF](https://pymupdf.readthedocs.io/) for PDF text extraction, rendering,
+  and evidence-page export.
+- OpenAI-compatible LLM APIs, including DeepSeek-compatible deployments, for
+  structured extraction from complex datasheets.
