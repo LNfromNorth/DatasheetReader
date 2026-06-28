@@ -35,23 +35,43 @@ PY
 
 KiCad CLI 是外部程序。如果本机安装了 KiCad，`review` 阶段会尝试用 `kicad-cli` 导出 SVG。
 
-## 2. 配置 DeepSeek
+## 2. 默认配置
 
-模型调用通过 `datasheetreader.config.json` 配置。先生成默认配置：
+项目根目录提供了默认配置文件：
 
-```bash
-PYTHONPATH=src python -m datasheetreader init-config
+- `datasheetreader.config.json`：配置 LLM provider、模型、KiCad footprint library 路径、symbol 分块和 pin 名称显示策略；
+- `.env.example`：环境变量模板。复制为 `.env` 后填入真实 key。
+
+最常用的配置项：
+
+```json
+{
+  "llm_provider": "deepseek",
+  "kicad_footprint_libraries": ["/usr/share/kicad/footprints"],
+  "symbol_layout": {
+    "split_units": true,
+    "pin_name_mode": "full"
+  }
+}
 ```
 
-默认配置包含两个 OpenAI-compatible provider：`deepseek` 和 `openai`。DeepSeek 使用 OpenAI-compatible Chat API。
+DeepSeek API key 推荐放在 `.env` 中，不要写入 git：
 
 ```bash
-export DEEPSEEK_API_KEY="你的 DeepSeek API Key"
-export DEEPSEEK_MODEL="deepseek-chat"
-export DEEPSEEK_BASE_URL="https://api.deepseek.com"
+cp .env.example .env
+# 编辑 .env：
+# DEEPSEEK_API_KEY=你的 DeepSeek API Key
 ```
 
-也可以通过命令行覆盖：
+默认配置包含两个 OpenAI-compatible provider：`deepseek` 和 `openai`。如需切换 provider，修改 `datasheetreader.config.json` 的 `llm_provider`、`base_url`、`api_key_env` 和 `model`。
+
+也可以用命令行生成一份新配置：
+
+```bash
+PYTHONPATH=src python -m datasheetreader init-config --out datasheetreader.config.json
+```
+
+命令行仍然支持临时覆盖：
 
 ```bash
 --use-llm
@@ -94,21 +114,41 @@ export DEEPSEEK_BASE_URL="https://api.deepseek.com"
 
 ## 3. 一键运行
 
+推荐使用根目录脚本。只需要传入 datasheet PDF：
+
 ```bash
-PYTHONPATH=src python -m datasheetreader run /path/to/datasheet.pdf \
-  --part YOUR_PART_NUMBER \
-  --out output/YOUR_PART_NUMBER \
-  --use-llm \
-  --llm-provider deepseek \
-  --kicad-lib /path/to/kicad/footprints
+./run_datasheet.sh /path/to/datasheet.pdf
 ```
 
-如果暂时没有 KiCad footprint library，可以省略 `--kicad-lib`：
+脚本会自动：
+
+- 读取 `datasheetreader.config.json`；
+- 读取 `.env` 中的 API key；
+- 使用 `.venv/bin/python`，如果不存在则使用 `python3`；
+- 按 PDF 文件名创建 `output/<PDF文件名>/`；
+- 有 API key 时调用 LLM 抽取 pin 信息，没有 API key 时降级为本地 PDF 表格抽取；
+- 生成 `pins.csv`、`pins.kipart.csv`、`symbol.kicad_sym`、证据页和审核报告。
+
+可选地指定 part name：
+
+```bash
+./run_datasheet.sh /path/to/datasheet.pdf RTL8367S-CG
+```
+
+等价的 Python 命令如下。`--out` 可以省略，省略时默认输出到 `output/<PDF文件名>/`：
 
 ```bash
 PYTHONPATH=src python -m datasheetreader run /path/to/datasheet.pdf \
   --part YOUR_PART_NUMBER \
-  --out output/YOUR_PART_NUMBER \
+  --use-llm \
+  --llm-provider deepseek
+```
+
+`run` 命令会从 `datasheetreader.config.json` 的 `kicad_footprint_libraries` 中寻找 footprint library。如果暂时没有 KiCad footprint library，也可以留空该配置项：
+
+```bash
+PYTHONPATH=src python -m datasheetreader run /path/to/datasheet.pdf \
+  --part YOUR_PART_NUMBER \
   --use-llm \
   --llm-provider deepseek
 ```

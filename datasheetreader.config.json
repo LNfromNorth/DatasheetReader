@@ -1,0 +1,37 @@
+{
+  "llm_provider": "deepseek",
+  "llm_providers": {
+    "deepseek": {
+      "provider_type": "openai_compatible",
+      "base_url": "https://api.deepseek.com",
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "api_key": "",
+      "model": "deepseek-chat",
+      "temperature": 0.0,
+      "timeout": 120,
+      "max_retries": 2
+    },
+    "openai": {
+      "provider_type": "openai_compatible",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "api_key": "",
+      "model": "gpt-4.1-mini",
+      "temperature": 0.0,
+      "timeout": 120,
+      "max_retries": 2
+    }
+  },
+  "kicad_footprint_libraries": [
+    "/usr/share/kicad/footprints"
+  ],
+  "symbol_backend": "kipart",
+  "symbol_layout": {
+    "pin_spacing_mm": 3.81,
+    "pin_length_mm": 5.08,
+    "max_pins_per_side": 32,
+    "font_size_mm": 1.0,
+    "split_units": true,
+    "pin_name_mode": "full"
+  }
+}

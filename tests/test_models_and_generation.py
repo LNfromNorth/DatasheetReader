@@ -6,6 +6,7 @@ import json
 import unittest
 
 from datasheetreader.config import default_config, load_config, save_config
+from datasheetreader.cli import _default_output_dir
 from datasheetreader.deepseek import normalize_electrical_type, parse_json_content
 from datasheetreader.extraction import extract_pin_rows, extract_pin_rows_from_tables
 from datasheetreader.kicad_symbol_writer import write_kicad_symbol
@@ -187,6 +188,18 @@ class ConfigAndClassificationTests(unittest.TestCase):
             loaded = load_config(path)
             self.assertEqual(loaded.get_provider("deepseek").model, "deepseek-chat")
             self.assertIn("openai", loaded.llm_providers)
+
+    def test_root_config_uses_safe_defaults(self) -> None:
+        loaded = load_config(Path("datasheetreader.config.json"))
+        self.assertEqual(loaded.llm_provider, "deepseek")
+        self.assertEqual(loaded.get_provider().api_key, "")
+        self.assertEqual(loaded.get_provider().api_key_env, "DEEPSEEK_API_KEY")
+        self.assertEqual(loaded.symbol_layout.pin_name_mode, "full")
+        self.assertTrue(loaded.symbol_layout.split_units)
+
+    def test_run_default_output_dir_is_sanitized(self) -> None:
+        self.assertEqual(_default_output_dir(Path("docs/My Part?.pdf")), Path("output/My_Part"))
+        self.assertEqual(_default_output_dir(Path("ignored.pdf"), "RTL8367S-CG"), Path("output/RTL8367S-CG"))
 
     def test_classify_assignment_separates_description(self) -> None:
         assignment_roles, _ = classify_page(

@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("pdf")
     run.add_argument("--config", default=DEFAULT_CONFIG_FILE)
     run.add_argument("--part")
-    run.add_argument("--out", required=True)
+    run.add_argument("--out")
     run.add_argument("--kicad-lib")
     run.add_argument("--footprint", default="")
     run.add_argument("--no-kipart", action="store_true")
@@ -120,19 +120,18 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "bundle":
         copy_bundle(Path(args.work_dir), Path(args.out))
     elif args.command == "run":
-        work_dir = Path(args.out)
+        config = load_config(Path(args.config))
+        work_dir = Path(args.out) if args.out else _default_output_dir(Path(args.pdf), args.part)
         ingest_pdf(Path(args.pdf), work_dir, part_name=args.part, top_pages=args.top_pages)
         if args.use_llm or args.use_deepseek:
             _run_llm_extract(args, work_dir)
         else:
             extract(work_dir)
-        config = load_config(Path(args.config))
         layout = config.symbol_layout
         warnings = generate_symbol(work_dir, footprint=args.footprint, run_kipart=not args.no_kipart, layout=layout)
         for warning in warnings:
             print(f"WARN {warning}")
-        if args.kicad_lib:
-            match_footprints(work_dir, Path(args.kicad_lib))
+        _match_configured_footprints(work_dir, args.kicad_lib, config)
         run_review(work_dir)
 
 
@@ -141,6 +140,24 @@ def _ensure_part_json(work_dir: Path) -> None:
     if not path.exists():
         work_dir.mkdir(parents=True, exist_ok=True)
         save_ir(PartIR(part=DatasheetPart(mpn=work_dir.name)), path)
+
+
+def _default_output_dir(pdf_path: Path, part_name: str | None = None) -> Path:
+    name = part_name or pdf_path.stem
+    safe_name = "".join(char if char.isalnum() or char in "._+-" else "_" for char in name).strip("_")
+    return Path("output") / (safe_name or "datasheet")
+
+
+def _match_configured_footprints(work_dir: Path, kicad_lib: str | None, config) -> None:
+    library_roots = [kicad_lib] if kicad_lib else config.kicad_footprint_libraries
+    for library_root in library_roots:
+        if not library_root:
+            continue
+        root = Path(library_root).expanduser()
+        if root.exists():
+            match_footprints(work_dir, root)
+            return
+        print(f"WARN KiCad footprint library not found: {root}")
 
 
 def _run_llm_extract(args: argparse.Namespace, work_dir: Path) -> None:

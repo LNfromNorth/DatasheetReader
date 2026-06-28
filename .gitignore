@@ -4,6 +4,7 @@ __pycache__/
 .gitrepo/
 .omx/
 keys
+.env
 *.pdf
 .pytest_cache/
 .mypy_cache/
