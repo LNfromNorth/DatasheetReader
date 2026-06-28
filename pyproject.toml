@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "datasheetreader"
 version = "0.1.0"
 description = "Evidence-driven KiCad symbol generation assistant for datasheets"
-readme = "docs/implementation-design.md"
+readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
